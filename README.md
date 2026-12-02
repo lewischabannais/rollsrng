@@ -1,8 +1,8 @@
 # Roll for Luck
 
-A single-file dice clicker game for Windows, built with Python's standard
-library and Tkinter. Roll for absurd numbers, buy upgrades, rebirth, fill the
-index, and climb the worldwide leaderboard.
+Version **0.1** — a single-file dice clicker game for Windows, built with
+Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
+rebirth, fill the index, and climb the worldwide leaderboard.
 
 ## Run
 
@@ -30,11 +30,18 @@ names are refused while the shared board is active.
   - **TIER** keeps each rarity's signature colors.
   - **RAINBOW** animates the full spectrum.
 - Upgrades, bulk rebirths, a permanent roll index, and a personal leaderboard.
+  Rebirth luck has diminishing returns, so a huge bulk rebirth cannot turn
+  normal progress into an instant thousand-digit score.
+- Six original synthesised music tracks with a rotating playlist, plus a
+  separate SFX slider, volume mixing, skip, and pause controls. The soundtrack
+  is generated locally on first launch and cached in `roll_for_luck_audio/`.
 - Shared world leaderboard with five-week seasons and a visible next-reset
-  date. Scores published after using admin cheats are disqualified locally.
+  date. Scores published after using admin cheats are disqualified locally,
+  while reading the world board remains available.
 - Unique player names per season. A name already claimed by another player is
   refused before it can be published.
-- Settings for public sharing, star animation, sound, Fast mode, and more.
+- Settings for public sharing, star animation, music/SFX volume, Fast mode, and
+  more.
 
 ## Controls
 
@@ -52,7 +59,9 @@ excluded from Git, so it is never uploaded.
 
 Admin tools include LP presets, stat editors, bulk upgrades, tier discovery,
 name and leaderboard tools, world-board controls, save backups, save-folder
-shortcuts, and an owner force reset that keeps the player's name.
+shortcuts, and an owner force reset that keeps the player's name. The owner
+force reset also clears the entire shared world board for every player, not
+just this save's entry.
 
 Cheats mark the save as `admin_used`, which disables future world-board
 publishing from that save. Clear, rule-abiding progress is required to appear

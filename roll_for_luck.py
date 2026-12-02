@@ -5,6 +5,7 @@ Single-file tkinter app, standard library only. Progress is saved in
 roll_for_luck_save.json next to this script.
 """
 
+import array
 import colorsys
 import hmac
 import json
@@ -19,6 +20,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import wave
 import tkinter.font as tkfont
 import urllib.parse
 import urllib.request
@@ -38,9 +40,25 @@ OWNER_PASSWORD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "roll_for_luck_owner_password.txt",
 )
-GAME_VERSION = "2.0.0"
+AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "roll_for_luck_audio")
+AUDIO_RATE = 22050
+DEFAULT_MUSIC_VOLUME = 35
+DEFAULT_SFX_VOLUME = 65
+GAME_VERSION = "0.1"
 
 REBIRTH_COST = 1_000_000
+
+# Progression tuning. The luck curve is the log10 multiplier applied to every
+# roll. Upgrade levels add a little each time, while rebirths use a
+# logarithmic bonus so a giant bulk rebirth can never turn one click into a
+# thousand-digit number. Everything still grows forever, just realistically.
+LUCK_BASE = 1.25
+LUCK_PER_LEVEL = 0.06
+REBIRTH_LUCK_STEP = 0.75
+CRIT_PER_LEVEL = 0.015
+CRIT_CHANCE_CAP = 0.60
+FORTUNE_PER_LEVEL = 0.10
 
 # World leaderboard seasons. Every player derives the same dates from this
 # fixed anchor, so no server-side clock is needed. 5 weeks = 35 days.
@@ -452,13 +470,13 @@ RAINBOW_CHANCE = {"Rainbow": 1.0, "Prismatic": 0.30, "Ethereal": 0.20, "Infinity
 
 # --- upgrades ----------------------------------------------------------------
 UPGRADES = {
-    "luck":      {"name": "🍀 Luck Charm", "desc": "Bigger, luckier rolls (+0.12 luck curve).", "base": 25, "growth": 1.6, "max": None},
+    "luck":      {"name": "🍀 Luck Charm", "desc": "Bigger, luckier rolls (+0.06 luck curve).", "base": 25, "growth": 1.65, "max": None},
     "autoroll":  {"name": "⚡ Auto Roller", "desc": "Buy once to unlock automatic rolls every 4s.", "base": 500, "growth": 2.0, "max": 1},
-    "autospeed": {"name": "🏃 Auto Speed", "desc": "Auto Roller is 20% faster per level (min 0.4s).", "base": 100, "growth": 1.7, "max": 15},
+    "autospeed": {"name": "🏃 Auto Speed", "desc": "Auto Roller is 18% faster per level (min 0.5s).", "base": 100, "growth": 1.65, "max": 12},
     "fastroll":  {"name": "⚡ Fast Roll", "desc": "Buy once to unlock the FAST toggle — skips the whole dice scene.", "base": 1_000, "growth": 2.0, "max": 1},
-    "multi":     {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level.", "base": 100, "growth": 2.0, "max": None},
-    "fortune":   {"name": "💎 Fortune", "desc": "+20% Luck Points earned per level.", "base": 75, "growth": 1.7, "max": None},
-    "crit":      {"name": "🎯 Crit Luck", "desc": "+2% chance per level that a roll is x10.", "base": 150, "growth": 1.8, "max": None},
+    "multi":     {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level.", "base": 110, "growth": 2.1, "max": None},
+    "fortune":   {"name": "💎 Fortune", "desc": "+10% Luck Points earned per level.", "base": 75, "growth": 1.8, "max": None},
+    "crit":      {"name": "🎯 Crit Luck", "desc": "+1.5% chance per level that a roll is x10 (max 60%).", "base": 150, "growth": 1.9, "max": 40},
 }
 UPGRADE_ORDER = ["luck", "autoroll", "autospeed", "fastroll", "multi", "fortune", "crit"]
 
@@ -479,6 +497,7 @@ PUBLIC_BOARD_PRIVATE = "VX0eTqz_8Eeqdhifgip8QAOzduQok-ak6saFiQv8mhCw"
 PUBLIC_BOARD_PAGE = f"http://dreamlo.com/lb/{PUBLIC_BOARD_PUBLIC}"
 PUBLIC_BOARD_READ = f"http://dreamlo.com/lb/{PUBLIC_BOARD_PUBLIC}/json"
 PUBLIC_BOARD_WRITE = f"http://dreamlo.com/lb/{PUBLIC_BOARD_PRIVATE}"
+PUBLIC_BOARD_CLEAR = f"{PUBLIC_BOARD_WRITE}/clear"
 PUBLIC_TAG = "RFL2"
 PUBLIC_LEGACY_TAG = "RFL1"
 PUBLIC_RESET_TAG = "RFLRESET"
@@ -659,6 +678,9 @@ def default_state():
         "auto_on": False,
         "star_spin": True,
         "sound": True,
+        "music_volume": DEFAULT_MUSIC_VOLUME,
+        "sfx_volume": DEFAULT_SFX_VOLUME,
+        "music_track": 0,
         "color_mode": "random",
     }
 
@@ -1134,6 +1156,797 @@ def star_points(cx, cy, outer, inner, rotation=0.0, points=5):
     return pts
 
 
+# --- audio -------------------------------------------------------------------
+# The game is single-file and standard-library-only, so the soundtrack and
+# effects are synthesised into small WAV files on first launch. Windows' MCI
+# (winmm.dll) plays the music on a loop and lets music and effects keep
+# independent volume levels; other platforms simply run silently.
+def _audio_env(t, dur, attack=0.012, release=0.09):
+    if t < 0 or t > dur:
+        return 0.0
+    if attack > 0 and t < attack:
+        return t / attack
+    if release > 0 and t > dur - release:
+        return max(0.0, (dur - t) / release)
+    return 1.0
+
+
+def _normalized(samples):
+    peak = max(1e-9, max(abs(value) for value in samples))
+    scale = 0.80 / peak
+    return [value * scale for value in samples]
+
+
+def _write_pcm(path, samples, channels=1):
+    data = array.array(
+        "h",
+        (max(-32767, min(32767, int(round(value * 32767))))
+         for value in samples),
+    )
+    tmp = path + ".tmp"
+    with wave.open(tmp, "wb") as out:
+        out.setnchannels(max(1, int(channels)))
+        out.setsampwidth(2)
+        out.setframerate(AUDIO_RATE)
+        out.writeframes(data.tobytes())
+    os.replace(tmp, path)
+
+
+def _read_pcm(path):
+    with wave.open(path, "rb") as source:
+        channels = max(1, source.getnchannels())
+        frames = source.readframes(source.getnframes())
+    data = array.array("h")
+    data.frombytes(frames)
+    return data, channels
+
+
+def _write_scaled_pcm(path, pcm, gain):
+    samples, channels = pcm
+    factor = max(0.0, min(1.0, float(gain)))
+    data = array.array("h", (int(value * factor) for value in samples))
+    _write_pcm(path, data, channels)
+
+
+def _write_audio(path, samples, channels=1):
+    _write_pcm(path, _normalized(samples), channels)
+
+
+
+MUSIC_TRACKS = [
+    {
+        "name": "Lucky Lounge",
+        "bpm": 92.0,
+        "pad": 0.052,
+        "bass": 0.150,
+        "arp": 0.030,
+        "lead": 0.036,
+        "drums": 0.55,
+        "swing": 0.10,
+        "seed": 11,
+        "chords": [
+            (110.00, (220.00, 261.63, 329.63)),   # Am
+            (87.31, (174.61, 220.00, 261.63)),    # F
+            (130.81, (261.63, 329.63, 392.00)),   # C
+            (98.00, (196.00, 246.94, 293.66)),    # G
+            (110.00, (220.00, 261.63, 329.63)),   # Am
+            (146.83, (293.66, 349.23, 440.00)),   # Dm
+            (87.31, (174.61, 220.00, 261.63)),    # F
+            (98.00, (196.00, 246.94, 293.66)),    # G
+        ],
+    },
+    {
+        "name": "Neon Skyline",
+        "bpm": 104.0,
+        "pad": 0.046,
+        "bass": 0.165,
+        "arp": 0.036,
+        "lead": 0.034,
+        "drums": 0.72,
+        "swing": 0.02,
+        "seed": 23,
+        "chords": [
+            (146.83, (293.66, 349.23, 440.00)),   # Dm
+            (116.54, (233.08, 293.66, 349.23)),   # Bb
+            (174.61, (349.23, 440.00, 523.25)),   # F
+            (130.81, (261.63, 329.63, 392.00)),   # C
+            (146.83, (293.66, 349.23, 440.00)),   # Dm
+            (116.54, (233.08, 293.66, 349.23)),   # Bb
+            (98.00, (196.00, 233.08, 293.66)),    # Gm
+            (110.00, (220.00, 277.18, 329.63)),   # A
+        ],
+    },
+    {
+        "name": "Starlight Drift",
+        "bpm": 78.0,
+        "pad": 0.064,
+        "bass": 0.115,
+        "arp": 0.026,
+        "lead": 0.040,
+        "drums": 0.28,
+        "swing": 0.0,
+        "seed": 37,
+        "chords": [
+            (130.81, (261.63, 311.13, 392.00)),   # Cm
+            (103.83, (207.65, 261.63, 311.13)),   # Ab
+            (155.56, (311.13, 392.00, 466.16)),   # Eb
+            (116.54, (233.08, 293.66, 349.23)),   # Bb
+            (130.81, (261.63, 311.13, 392.00)),   # Cm
+            (103.83, (207.65, 261.63, 311.13)),   # Ab
+            (87.31, (174.61, 207.65, 261.63)),    # Fm
+            (98.00, (196.00, 246.94, 293.66)),    # G
+        ],
+    },
+    {
+        "name": "Midnight Clover",
+        "bpm": 112.0,
+        "pad": 0.044,
+        "bass": 0.160,
+        "arp": 0.038,
+        "lead": 0.031,
+        "drums": 0.82,
+        "swing": 0.0,
+        "seed": 41,
+        "chords": [
+            (164.81, (329.63, 392.00, 493.88)),   # Em
+            (130.81, (261.63, 329.63, 392.00)),   # C
+            (98.00, (196.00, 246.94, 293.66)),    # G
+            (146.83, (293.66, 369.99, 440.00)),   # D
+            (164.81, (329.63, 392.00, 493.88)),   # Em
+            (130.81, (261.63, 329.63, 392.00)),   # C
+            (110.00, (220.00, 261.63, 329.63)),   # Am
+            (123.47, (246.94, 311.13, 369.99)),   # B7
+        ],
+    },
+    {
+        "name": "Golden Hour",
+        "bpm": 86.0,
+        "pad": 0.054,
+        "bass": 0.135,
+        "arp": 0.030,
+        "lead": 0.038,
+        "drums": 0.48,
+        "swing": 0.07,
+        "seed": 53,
+        "chords": [
+            (98.00, (196.00, 246.94, 293.66)),    # G
+            (82.41, (164.81, 196.00, 246.94)),    # Em
+            (130.81, (261.63, 329.63, 392.00)),   # C
+            (146.83, (293.66, 369.99, 440.00)),   # D
+            (98.00, (196.00, 246.94, 293.66)),    # G
+            (123.47, (246.94, 293.66, 369.99)),   # Bm
+            (130.81, (261.63, 329.63, 392.00)),   # C
+            (146.83, (293.66, 369.99, 440.00)),   # D
+        ],
+    },
+    {
+        "name": "Velvet Orbit",
+        "bpm": 96.0,
+        "pad": 0.050,
+        "bass": 0.145,
+        "arp": 0.034,
+        "lead": 0.035,
+        "drums": 0.62,
+        "swing": 0.04,
+        "seed": 67,
+        "chords": [
+            (92.50, (185.00, 220.00, 277.18)),    # F#m
+            (146.83, (293.66, 369.99, 440.00)),   # D
+            (110.00, (220.00, 277.18, 329.63)),   # A
+            (82.41, (164.81, 207.65, 246.94)),    # E
+            (92.50, (185.00, 220.00, 277.18)),    # F#m
+            (146.83, (293.66, 369.99, 440.00)),   # D
+            (123.47, (246.94, 293.66, 369.99)),   # Bm
+            (138.59, (277.18, 329.63, 415.30)),   # C#7
+        ],
+    },
+]
+
+
+
+def _synth_music(track):
+    """Render one 8-bar stereo loop with pads, bass, arps, lead and drums."""
+    rate = AUDIO_RATE
+    bpm = float(track.get("bpm", 92.0))
+    beat = 60.0 / bpm
+    bar = beat * 4.0
+    chords = track["chords"]
+    count = int(bar * len(chords) * rate)
+    buf = [0.0] * (count * 2)
+    send = [0.0] * count
+    pad_amp = float(track.get("pad", 0.05))
+    bass_amp = float(track.get("bass", 0.15))
+    arp_amp = float(track.get("arp", 0.03))
+    lead_amp = float(track.get("lead", 0.035))
+    drum_amp = float(track.get("drums", 0.5))
+    swing = float(track.get("swing", 0.0))
+    rng = random.Random(int(track.get("seed", 7)))
+
+    def put(index, value, pan=0.0, echo=0.0):
+        if index < 0 or index >= count:
+            return
+        left = math.sqrt(max(0.0, (1.0 - pan) * 0.5))
+        right = math.sqrt(max(0.0, (1.0 + pan) * 0.5))
+        buf[index * 2] += value * left
+        buf[index * 2 + 1] += value * right
+        if echo:
+            send[index] += value * echo
+
+    def tone(start, dur, freq, amp, attack, release,
+             harmonics=((1.0, 1.0),), pan=0.0, echo=0.0, detune=0.0):
+        if dur <= 0.0 or amp <= 0.0 or freq <= 0.0:
+            return
+        first = max(0, int(start * rate))
+        last = min(count, int((start + dur) * rate))
+        omega = 2.0 * math.pi * freq
+        omega2 = omega * (1.0 + detune) if detune else 0.0
+        for index in range(first, last):
+            t = index / rate - start
+            env = _audio_env(t, dur, attack, release)
+            if env <= 0.0:
+                continue
+            value = 0.0
+            for multiple, weight in harmonics:
+                value += weight * math.sin(omega * multiple * t)
+            if detune:
+                value += 0.45 * math.sin(omega2 * t)
+            put(index, amp * env * value, pan, echo)
+
+    def kick(start, amp):
+        dur = 0.22
+        first = max(0, int(start * rate))
+        last = min(count, int((start + dur) * rate))
+        phase = 0.0
+        for index in range(first, last):
+            t = index / rate - start
+            freq = 42.0 + 95.0 * math.exp(-t * 20.0)
+            phase += 2.0 * math.pi * freq / rate
+            env = math.exp(-t * 12.0) * min(1.0, t / 0.003)
+            click = 0.22 * math.exp(-t * 120.0) * rng.uniform(-1.0, 1.0)
+            put(index, amp * env * (math.sin(phase) + click))
+
+    def hat(start, amp, pan=0.0):
+        dur = 0.055
+        first = max(0, int(start * rate))
+        last = min(count, int((start + dur) * rate))
+        previous = 0.0
+        for index in range(first, last):
+            t = index / rate - start
+            noise = rng.uniform(-1.0, 1.0)
+            bright = noise - previous
+            previous = noise
+            env = math.exp(-t * 58.0)
+            put(index, amp * env * bright, pan, echo=0.16)
+
+    def snare(start, amp):
+        dur = 0.16
+        first = max(0, int(start * rate))
+        last = min(count, int((start + dur) * rate))
+        omega = 2.0 * math.pi * 185.0
+        for index in range(first, last):
+            t = index / rate - start
+            env = math.exp(-t * 21.0)
+            body = 0.42 * math.sin(omega * t)
+            noise = rng.uniform(-1.0, 1.0)
+            put(index, amp * env * (noise * 0.55 + body), echo=0.20)
+
+    for index, (root, chord) in enumerate(chords):
+        start = index * bar
+        pans = (-0.48, 0.0, 0.48)
+        for note_index, freq in enumerate(chord):
+            tone(start, bar * 0.99, freq, pad_amp, 0.42, 0.48,
+                 harmonics=((1.0, 1.0), (2.0, 0.16), (3.0, 0.05)),
+                 pan=pans[note_index], echo=0.10, detune=0.0015)
+            if note_index == 0:
+                tone(start, bar * 0.99, freq * 0.5, pad_amp * 0.30,
+                     0.50, 0.55, pan=0.0, echo=0.06)
+
+        bass_pattern = ((0.0, 1.15, 1.0), (1.5, 0.65, 0.72),
+                        (2.5, 1.0, 0.86), (3.5, 0.42, 0.58))
+        for offset, length, gain in bass_pattern:
+            freq = root * 1.4983 if offset == 2.5 else root
+            tone(start + beat * offset, beat * length,
+                 freq, bass_amp * gain, 0.012, 0.11,
+                 harmonics=((1.0, 1.0), (2.0, 0.22), (3.0, 0.05)))
+
+        arp = (chord[0] * 2, chord[1] * 2, chord[2] * 2, chord[1] * 2,
+               chord[0] * 4, chord[1] * 2, chord[2] * 2, chord[1] * 2)
+        for step, freq in enumerate(arp):
+            offset = step * beat * 0.5
+            if step % 2:
+                offset += swing * beat * 0.5
+            tone(start + offset, beat * 0.42, freq, arp_amp,
+                 0.005, beat * 0.26,
+                 harmonics=((1.0, 1.0), (2.0, 0.28), (3.0, 0.08)),
+                 pan=-0.30 if step % 2 else 0.30, echo=0.46)
+
+        if index in (0, 2, 4, 6):
+            lead_notes = (
+                (0.0, 1.35, chord[2] * 2),
+                (1.5, 0.75, chord[1] * 2),
+                (2.5, 1.00, chord[0] * 2),
+            )
+            for offset, length, freq in lead_notes:
+                tone(start + beat * offset, beat * length * 0.94,
+                     freq, lead_amp, 0.05, beat * 0.30,
+                     harmonics=((1.0, 1.0), (2.0, 0.22), (3.0, 0.06)),
+                     pan=0.10, echo=0.55, detune=0.0012)
+
+        for beat_index in range(4):
+            at = start + beat_index * beat
+            if beat_index in (0, 2):
+                kick(at, 0.48 * drum_amp)
+            if drum_amp >= 0.40 and beat_index in (1, 3):
+                snare(at, 0.19 * drum_amp)
+            hat(at + beat * 0.5, 0.075 * drum_amp, pan=0.18)
+            if drum_amp >= 0.70:
+                hat(at + beat * 0.75, 0.034 * drum_amp, pan=-0.22)
+
+    def add_echo(source, delay_seconds, feedback, gain):
+        delay = int(delay_seconds * rate)
+        if delay <= 0:
+            return
+        for index in range(delay, count):
+            source[index] += source[index - delay] * feedback
+        for index in range(count):
+            value = source[index] * gain
+            buf[index * 2] += value * 0.85
+            buf[index * 2 + 1] += value * 0.67
+
+    add_echo(send, 0.27, 0.30, 0.55)
+    add_echo(send, 0.43, 0.22, 0.24)
+
+    # Avoid clicks when the loop restarts.
+    fade = max(1, int(rate * 0.02))
+    for index in range(fade):
+        gain = index / fade
+        buf[index * 2] *= gain
+        buf[index * 2 + 1] *= gain
+        end = count - 1 - index
+        buf[end * 2] *= gain
+        buf[end * 2 + 1] *= gain
+    return buf, 2
+
+
+def _synth_roll():
+    rate = AUDIO_RATE
+    dur = 0.30
+    count = int(dur * rate)
+    rng = random.Random(20261202)
+    buf = [0.0] * count
+    for click_index, offset in enumerate((0.0, 0.055, 0.115, 0.18)):
+        first = max(0, int(offset * rate))
+        last = min(count, int((offset + 0.11) * rate))
+        omega = 2.0 * math.pi * (180.0 + click_index * 41.0)
+        for index in range(first, last):
+            t = index / rate - offset
+            env = math.exp(-t * 34.0) * min(1.0, t / 0.002)
+            noise = rng.uniform(-1.0, 1.0)
+            ping = math.sin(omega * t) * 0.55
+            buf[index] += (0.24 if click_index == 0 else 0.15) * env * (noise * 0.65 + ping)
+    return buf, 1
+
+
+def _synth_chime(notes, step=0.085, tail=0.35):
+    rate = AUDIO_RATE
+    count = int((len(notes) * step + tail) * rate)
+    buf = [0.0] * count
+    for index, freq in enumerate(notes):
+        start = index * step
+        note_dur = tail + 0.16
+        first = max(0, int(start * rate))
+        last = min(count, int((start + note_dur) * rate))
+        omega = 2.0 * math.pi * freq
+        for frame in range(first, last):
+            t = frame / rate - start
+            env = _audio_env(t, note_dur, 0.005, tail)
+            value = (math.sin(omega * t)
+                     + 0.32 * math.sin(2.0 * omega * t)
+                     + 0.10 * math.sin(3.0 * omega * t))
+            buf[frame] += 0.24 * env * value
+    return buf, 1
+
+
+AUDIO_ASSET_TAG = "v2"
+
+AUDIO_FILES = {}
+for _index in range(len(MUSIC_TRACKS)):
+    AUDIO_FILES[f"music{_index}"] = f"music_{_index}_{AUDIO_ASSET_TAG}.wav"
+AUDIO_FILES.update({
+    "roll": f"sfx_roll_{AUDIO_ASSET_TAG}.wav",
+    "buy": f"sfx_buy_{AUDIO_ASSET_TAG}.wav",
+    "tier": f"sfx_tier_{AUDIO_ASSET_TAG}.wav",
+    "big": f"sfx_big_{AUDIO_ASSET_TAG}.wav",
+})
+
+AUDIO_BUILDERS = {
+    f"music{_index}": (lambda track=track: _synth_music(track))
+    for _index, track in enumerate(MUSIC_TRACKS)
+}
+AUDIO_BUILDERS.update({
+    "roll": _synth_roll,
+    "buy": lambda: _synth_chime((660.00, 990.00), step=0.075, tail=0.18),
+    "tier": lambda: _synth_chime((523.25, 659.25, 783.99, 1046.50),
+                                 step=0.085, tail=0.35),
+    "big": lambda: _synth_chime(
+        (523.25, 659.25, 783.99, 1046.50, 1318.51, 1567.98),
+        step=0.075, tail=0.55),
+})
+
+
+class AudioEngine:
+    """Queue-driven MCI player.
+
+    Windows MCI aliases only work on the thread that opened them: calls from
+    another thread fail with error 263. Every MCI command therefore runs on one
+    dedicated audio worker; the rest of the game only updates state and queues
+    work. This also makes track changes and looping reliable.
+    """
+
+    def __init__(self, music_volume=DEFAULT_MUSIC_VOLUME,
+                 sfx_volume=DEFAULT_SFX_VOLUME, track=0):
+        self.music_volume = max(0, min(100, int(music_volume)))
+        self.sfx_volume = max(0, min(100, int(sfx_volume)))
+        try:
+            track = int(track)
+        except (TypeError, ValueError):
+            track = 0
+        self.music_track = max(0, min(len(MUSIC_TRACKS) - 1, track))
+        self.available = False
+        self.music_playing = False
+        self._ctypes = None
+        self._winmm = None
+        self._music_alias = ""
+        self._preopened_alias = ""
+        self._preopened_track = -1
+        self._sfx_aliases = {}
+        self._samples = {}
+        self._commands = queue.Queue()
+        self._worker = None
+        self._closing = False
+        self._music_wanted = False
+        self._music_deadline = 0.0
+        self._music_retry_at = 0.0
+        self._alias_seq = 0
+        if os.name != "nt" or os.environ.get("RFL_DISABLE_AUDIO") == "1":
+            return
+        self._worker = threading.Thread(
+            target=self._run, name="rfl-audio", daemon=True)
+        self._worker.start()
+
+    # -- worker plumbing ---------------------------------------------------
+    def _post(self, *command):
+        worker = self._worker
+        if worker is None or not worker.is_alive():
+            return False
+        if self._closing and command[0] != "quit":
+            return False
+        self._commands.put(command)
+        return True
+
+    def _mci(self, command):
+        if self._winmm is None:
+            return 1, ""
+        buffer = self._ctypes.create_unicode_buffer(256)
+        code = self._winmm.mciSendStringW(command, buffer, 255, None)
+        return int(code), buffer.value
+
+    def _next_alias(self, prefix):
+        self._alias_seq += 1
+        return f"{prefix}{os.getpid()}x{self._alias_seq}"
+
+    def _ensure_assets(self):
+        os.makedirs(AUDIO_DIR, exist_ok=True)
+        for key in ("roll", "buy", "tier", "big"):
+            path = os.path.join(AUDIO_DIR, AUDIO_FILES[key])
+            if not os.path.exists(path) or os.path.getsize(path) < 64:
+                samples, channels = AUDIO_BUILDERS[key]()
+                _write_audio(path, samples, channels)
+            self._samples[key] = _read_pcm(path)
+
+    def _load_music_assets(self, first_track):
+        order = [(int(first_track) + step) % len(MUSIC_TRACKS)
+                 for step in range(len(MUSIC_TRACKS))]
+        for index in order:
+            if self._closing:
+                return
+            key = self._music_key(index)
+            path = os.path.join(AUDIO_DIR, AUDIO_FILES[key])
+            try:
+                if not os.path.exists(path) or os.path.getsize(path) < 64:
+                    samples, channels = AUDIO_BUILDERS[key]()
+                    _write_audio(path, samples, channels)
+                self._samples[key] = _read_pcm(path)
+            except Exception:
+                continue
+
+    def _volume_path(self, key):
+        return os.path.join(
+            AUDIO_DIR, f"{key}_{AUDIO_ASSET_TAG}_play.wav")
+
+    def _write_volume_file(self, key, volume):
+        path = self._volume_path(key)
+        _write_scaled_pcm(path, self._samples[key], volume / 100.0)
+        return path
+
+    def _run(self):
+        try:
+            import ctypes
+            from ctypes import wintypes
+            winmm = ctypes.WinDLL("winmm")
+            winmm.mciSendStringW.argtypes = [
+                wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.UINT,
+                wintypes.HWND]
+            winmm.mciSendStringW.restype = wintypes.UINT
+            self._ctypes = ctypes
+            self._winmm = winmm
+            self._ensure_assets()
+            if self._closing:
+                return
+            self._open_sfx_now(self.sfx_volume)
+            self.available = True
+            # Music files are much larger than effects. Load/render them on a
+            # separate thread so effects and the UI respond immediately; the
+            # current track is prepared first.
+            threading.Thread(
+                target=self._load_music_assets, args=(self.music_track,),
+                name="rfl-music-assets", daemon=True).start()
+        except Exception:
+            self._winmm = None
+            self.available = False
+            return
+
+        while not self._closing:
+            try:
+                command = self._commands.get(timeout=0.03)
+            except queue.Empty:
+                command = None
+            if command:
+                try:
+                    self._handle_command(command)
+                except Exception:
+                    pass
+                if command[0] == "quit":
+                    break
+            try:
+                self._service_music()
+            except Exception:
+                pass
+
+        self._stop_music_now()
+        self._close_sfx_now()
+        self.available = False
+        self.music_playing = False
+
+    def _handle_command(self, command):
+        name = command[0]
+        if name == "music_start":
+            self._music_wanted = True
+        elif name == "music_stop":
+            self._music_wanted = False
+            self._stop_music_now()
+        elif name == "music_volume":
+            self.music_volume = max(0, min(100, int(command[1])))
+            self._stop_music_now()
+            if self.music_volume > 0:
+                self._music_wanted = True
+            else:
+                self._music_wanted = False
+        elif name == "music_track":
+            track = max(0, min(len(MUSIC_TRACKS) - 1, int(command[1])))
+            self._stop_music_now()
+            self.music_track = track
+            self._music_wanted = self.music_volume > 0
+        elif name == "sfx_volume":
+            self.sfx_volume = max(0, min(100, int(command[1])))
+            if self.sfx_volume <= 0:
+                self._close_sfx_now()
+            else:
+                self._open_sfx_now(self.sfx_volume)
+        elif name == "sfx":
+            self._play_sfx_now(str(command[1]))
+        elif name == "quit":
+            self._music_wanted = False
+
+    # -- music -------------------------------------------------------------
+    @property
+    def track_name(self):
+        if 0 <= self.music_track < len(MUSIC_TRACKS):
+            return MUSIC_TRACKS[self.music_track]["name"]
+        return MUSIC_TRACKS[0]["name"]
+
+    def _music_key(self, index=None):
+        index = self.music_track if index is None else index
+        return f"music{int(index)}"
+
+    def _stop_music_now(self):
+        preopened = self._preopened_alias
+        self._preopened_alias = ""
+        self._preopened_track = -1
+        if preopened:
+            self._mci(f"stop {preopened}")
+            self._mci(f"close {preopened}")
+        alias = self._music_alias
+        self._music_alias = ""
+        self._music_deadline = 0.0
+        self.music_playing = False
+        if alias:
+            self._mci(f"stop {alias}")
+            self._mci(f"close {alias}")
+
+    def _start_music_alias(self, alias, track):
+        code, _ = self._mci(f"play {alias}")
+        if code:
+            self._mci(f"close {alias}")
+            return False
+        self._music_alias = alias
+        self.music_track = max(0, min(len(MUSIC_TRACKS) - 1, int(track)))
+        self.music_playing = True
+        code, length = self._mci(f"status {alias} length")
+        try:
+            seconds = max(1.0, int(length) / 1000.0)
+        except (TypeError, ValueError):
+            seconds = 10.0
+        self._music_deadline = time.monotonic() + max(0.5, seconds - 0.05)
+        return True
+
+    def _open_music_now(self, track):
+        self._stop_music_now()
+        track = max(0, min(len(MUSIC_TRACKS) - 1, int(track)))
+        key = self._music_key(track)
+        if self.music_volume <= 0 or key not in self._samples:
+            return False
+        path = self._write_volume_file(key, self.music_volume)
+        alias = self._next_alias("rflmusic")
+        code, _ = self._mci(f'open "{path}" type waveaudio alias {alias}')
+        if code:
+            return False
+        return self._start_music_alias(alias, track)
+
+    def _preopen_next_music(self):
+        if self._preopened_alias or not self._music_alias:
+            return
+        next_track = (self.music_track + 1) % len(MUSIC_TRACKS)
+        key = self._music_key(next_track)
+        if key not in self._samples:
+            return
+        path = self._write_volume_file(key, self.music_volume)
+        alias = self._next_alias("rflmusic")
+        code, _ = self._mci(f'open "{path}" type waveaudio alias {alias}')
+        if code == 0:
+            self._preopened_alias = alias
+            self._preopened_track = next_track
+
+    def _advance_music_now(self):
+        old_alias = self._music_alias
+        self._music_alias = ""
+        self._music_deadline = 0.0
+        self.music_playing = False
+        if old_alias:
+            self._mci(f"stop {old_alias}")
+            self._mci(f"close {old_alias}")
+        preopened = self._preopened_alias
+        preopened_track = self._preopened_track
+        self._preopened_alias = ""
+        self._preopened_track = -1
+        if preopened and self._start_music_alias(preopened, preopened_track):
+            return
+        next_track = (self.music_track + 1) % len(MUSIC_TRACKS)
+        if not self._open_music_now(next_track):
+            self._music_retry_at = time.monotonic() + 0.5
+
+    def _service_music(self):
+        if not self._music_wanted or self.music_volume <= 0:
+            if self._music_alias or self._preopened_alias:
+                self._stop_music_now()
+            return
+        now = time.monotonic()
+        if not self._music_alias:
+            if now >= self._music_retry_at:
+                if not self._open_music_now(self.music_track):
+                    self._music_retry_at = now + 0.5
+            return
+        if self._music_deadline:
+            if (not self._preopened_alias
+                    and now >= self._music_deadline - 1.0):
+                self._preopen_next_music()
+            if now >= self._music_deadline:
+                self._advance_music_now()
+
+    # -- effects -----------------------------------------------------------
+    def _close_sfx_now(self):
+        aliases = list(self._sfx_aliases.values())
+        self._sfx_aliases = {}
+        for alias in aliases:
+            self._mci(f"stop {alias}")
+            self._mci(f"close {alias}")
+
+    def _open_sfx_now(self, volume):
+        self._close_sfx_now()
+        if volume <= 0:
+            return
+        for key in ("roll", "buy", "tier", "big"):
+            if key not in self._samples:
+                continue
+            path = self._write_volume_file(key, volume)
+            alias = self._next_alias(f"rflsfx{key}")
+            code, _ = self._mci(f'open "{path}" type waveaudio alias {alias}')
+            if code == 0:
+                self._sfx_aliases[key] = alias
+
+    def _play_sfx_now(self, key):
+        alias = self._sfx_aliases.get(key)
+        if not alias:
+            return
+        code, _ = self._mci(f"seek {alias} to start")
+        if code == 0:
+            code, _ = self._mci(f"play {alias}")
+        if code:
+            # A device alias can expire on some drivers. Reopen once, then
+            # play the effect from the fresh alias.
+            self._open_sfx_now(self.sfx_volume)
+            alias = self._sfx_aliases.get(key)
+            if alias:
+                self._mci(f"seek {alias} to start")
+                self._mci(f"play {alias}")
+
+    # -- public API --------------------------------------------------------
+    def start_music(self):
+        if self.music_volume <= 0:
+            return
+        self._music_wanted = True
+        self._post("music_start")
+
+    def stop_music(self):
+        self._music_wanted = False
+        self._post("music_stop")
+
+    def set_music_volume(self, value):
+        value = max(0, min(100, int(round(value))))
+        changed = value != self.music_volume
+        self.music_volume = value
+        if value <= 0:
+            self._music_wanted = False
+            self._post("music_stop")
+            return
+        self._music_wanted = True
+        if changed:
+            self._post("music_volume", value)
+        else:
+            self._post("music_start")
+
+    def next_track(self):
+        """Skip to the next playlist song and keep playing."""
+        if self._worker is None or not self._worker.is_alive():
+            return False
+        self.music_track = (self.music_track + 1) % len(MUSIC_TRACKS)
+        self._music_wanted = self.music_volume > 0
+        self._post("music_track", self.music_track)
+        return True
+
+    def set_sfx_volume(self, value):
+        value = max(0, min(100, int(round(value))))
+        changed = value != self.sfx_volume
+        self.sfx_volume = value
+        if changed:
+            self._post("sfx_volume", value)
+
+    def play_sfx(self, key):
+        if self.sfx_volume <= 0 or not self.available:
+            return
+        self._post("sfx", key)
+
+    def close(self):
+        self._closing = True
+        self._music_wanted = False
+        self._post("quit")
+        worker = self._worker
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=5.0)
+        self.available = False
+        self.music_playing = False
+
+
 class RollForLuck:
     def __init__(self, root):
         self.root = root
@@ -1149,6 +1962,7 @@ class RollForLuck:
         self._public_entries = []
         self._public_fetching = False
         self._public_publishing = False
+        self._public_clearing = False
         self._public_last_fetch = 0.0
         self._public_last_update = 0.0
         self._public_last_publish = 0.0
@@ -1213,8 +2027,12 @@ class RollForLuck:
         self._last_result = None
         self._force_next = None
         self._admin_win = None
+        self._audio = None
+        self._audio_starting = False
+        self._audio_closing = False
+        self._music_track_shown = -1
 
-        self.root.title("🎲 Roll for Luck")
+        self.root.title(f"Roll for Luck v{GAME_VERSION}")
         self.root.configure(bg=BG)
         self.root.geometry("820x700")
         self.root.minsize(760, 660)
@@ -1245,6 +2063,7 @@ class RollForLuck:
         self._public_dirty = self._public_needs_publish()
 
         self.root.after(120, self._draw_idle_scene)
+        self.root.after(250, self._init_audio)
         self.root.after(250, self._tick)
         self.root.after(150, self._auto_tick)
         if self._public_available():
@@ -1273,6 +2092,14 @@ class RollForLuck:
         for key in ("star_spin", "sound", "auto_on"):
             if isinstance(data.get(key), bool):
                 st[key] = data[key]
+        for key, default in (("music_volume", DEFAULT_MUSIC_VOLUME),
+                             ("sfx_volume", DEFAULT_SFX_VOLUME)):
+            if key in data:
+                st[key] = max(0, min(100, _coerce_int(data[key], default)))
+        if "music_track" in data:
+            st["music_track"] = max(
+                0, min(len(MUSIC_TRACKS) - 1,
+                       _coerce_int(data["music_track"], 0)))
         if data.get("color_mode") in ("random", "tier", "rainbow"):
             st["color_mode"] = data["color_mode"]
         if isinstance(data.get("admin_used"), bool):
@@ -1350,6 +2177,9 @@ class RollForLuck:
         top.pack(fill="x", padx=16, pady=(12, 6))
         tk.Label(top, text="🎲 ROLL FOR LUCK", font=("Segoe UI", 16, "bold"),
                  bg=BG, fg=TEXT).pack(side="left")
+        tk.Label(top, text=f"v{GAME_VERSION}", font=("Segoe UI", 8, "bold"),
+                 bg=PANEL, fg=DIM, padx=6, pady=2).pack(
+            side="left", padx=(8, 0), pady=(4, 0))
         self.user_badge = tk.Label(top, text="👤 Player",
                                    font=("Segoe UI", 9, "bold"),
                                    bg=BG, fg=MUTED)
@@ -1558,7 +2388,7 @@ class RollForLuck:
         rleft.pack(side="left", fill="x", expand=True)
         tk.Label(rleft, text="🔄 Rebirth", font=("Segoe UI", 12, "bold"),
                  bg="#2a1f38", fg="#ffb3f0", anchor="w").pack(fill="x")
-        tk.Label(rleft, text="Reset this life for +50% permanent luck. Keeps your Index and best roll.",
+        tk.Label(rleft, text="Reset this life for permanent luck. Each rebirth is worth a little less than the last; your Index and best roll are kept.",
                  font=("Segoe UI", 9), bg="#2a1f38", fg=MUTED,
                  anchor="w", justify="left").pack(fill="x")
         self.rebirth_info = tk.Label(rleft, text="", font=("Segoe UI", 9, "bold"),
@@ -1776,39 +2606,44 @@ class RollForLuck:
             return
         if hasattr(self, "lb_season"):
             self.lb_season.configure(text=season_banner())
-        if bool(self.state.get("admin_used")):
-            self.lb_board.pack_forget()
-            self.lb_empty.pack_forget()
-            self.lb_notice.pack(fill="x")
-            self.lb_status.configure(
-                text="Admin-cheated save · scores are never published",
-                fg="#ff8e9e")
-            self.lb_user.configure(text="Leaderboard locked", fg="#ff8e9e")
-            self.lb_refresh_btn.configure(state="disabled", fg=DIM)
-            return
 
-        self.lb_notice.pack_forget()
+        admin_used = bool(self.state.get("admin_used"))
         name = self.state.get("username", "Player")
         public_on = bool(self.state.get("public_on", True))
-        self.lb_user.configure(text=f"Playing as {name}", fg=ACCENT)
         self._refresh_lb_view_buttons()
+
+        if admin_used:
+            if hasattr(self, "lb_notice_title"):
+                self.lb_notice_title.configure(text="🛡 WORLD BOARD — VIEW ONLY")
+            self.lb_notice_text.configure(
+                text=("The admin panel was used on this save. New rolls are "
+                      "not ranked or published, but the live world board is "
+                      "still available below.\nReset the save to compete and "
+                      "publish again."))
+            self.lb_notice.pack(fill="x", pady=(0, 6), before=self.lb_board)
+            self.lb_user.configure(text=f"Viewing as {name} · view only",
+                                   fg="#ffb36b")
+        else:
+            self.lb_notice.pack_forget()
+            self.lb_user.configure(text=f"Playing as {name}", fg=ACCENT)
 
         if self._lb_view == "world":
             self.lb_subtitle.configure(
-                text="Live world top 10. Resets every 5 weeks; your best roll is published automatically.")
-            entries = self._unique_board_entries(self._current_season_entries())
-            if not public_on:
-                status = "Public sharing is OFF — enable it in Settings."
-                status_color = DIM
-                empty = "The public leaderboard is turned off for this save."
-            elif self._public_name_conflict:
-                status = "⚠ That name is already taken — choose a unique name in Settings."
+                text=("Live world top 10. Resets every 5 weeks; your best roll "
+                      "is published automatically."))
+            entries = self._unique_board_entries(
+                self._current_season_entries())
+            if self._public_name_conflict:
+                status = ("⚠ That name is already taken — choose a unique "
+                          "name in Settings.")
                 status_color = "#ff9fb0"
                 empty = "Your name is already on the board. Pick a different one."
-            elif self._public_fetching and not entries:
-                status = "☁ Syncing the world board…"
+            elif self._public_fetching:
+                status = ("☁ Refreshing world board…" if entries
+                          else "☁ Syncing the world board…")
                 status_color = MUTED
-                empty = "Loading world scores…"
+                empty = ("Refreshing world scores…" if entries
+                         else "Loading world scores…")
             elif self._public_publishing:
                 status = "☁ Publishing your best roll…"
                 status_color = MUTED
@@ -1822,19 +2657,21 @@ class RollForLuck:
                 status_color = "#ff9fb0"
                 empty = "Could not reach the world board. Check your connection."
             elif not self._public_last_update:
-                status = "🌍 World board ready."
+                status = "🌍 World board ready — press ⟳ to refresh."
                 status_color = MUTED
                 empty = "No world scores loaded yet."
             else:
                 age = max(0, int(time.time() - self._public_last_update))
                 status = (f"🌍 LIVE WORLD BOARD · {len(entries)} ranked · "
                           f"updated {age}s ago")
+                if not public_on:
+                    status += " · sharing off"
                 status_color = "#9dffc4" if entries else MUTED
                 empty = ("The world board is empty — publish the first score "
                          "with your next best roll!")
             self.lb_refresh_btn.configure(
-                state="normal" if public_on else "disabled",
-                fg=TEXT if public_on else DIM)
+                state="normal" if self._public_read_available() else "disabled",
+                fg=TEXT if self._public_read_available() else DIM)
         else:
             self.lb_subtitle.configure(
                 text="Your top 10 personal rolls. Only non-admin rolls count.")
@@ -1905,8 +2742,13 @@ class RollForLuck:
             pass
 
     # ----------------------------------------------------- public board sync
+    def _public_read_available(self):
+        """Reading the world board is always allowed when it is enabled."""
+        return bool(PUBLIC_BOARD_ENABLED)
+
     def _public_available(self):
-        return (PUBLIC_BOARD_ENABLED
+        """Publishing is gated by the public toggle and admin fairness."""
+        return (self._public_read_available()
                 and bool(self.state.get("public_on", True))
                 and not bool(self.state.get("admin_used")))
 
@@ -2037,22 +2879,33 @@ class RollForLuck:
         return True
 
     def _request_public_board(self, force=False):
-        if not self._public_available() or self._public_fetching:
-            return
+        if not self._public_read_available():
+            return False
         now = time.time()
+        if self._public_fetching:
+            # A dropped connection must never leave the refresh button stuck
+            # in "syncing" forever. Take over after 15 seconds.
+            if now - self._public_last_fetch < 15:
+                return False
+            self._public_fetching = False
         if not force and now - self._public_last_fetch < 8:
-            return
+            return False
         self._public_fetching = True
         self._public_last_fetch = now
         self._public_error = ""
         if self._chosen_tab == "leaderboard":
             self._refresh_leaderboard()
         threading.Thread(target=self._public_fetch_worker, daemon=True).start()
+        return True
 
     def _public_fetch_worker(self):
         try:
+            # The nonce defeats any cache between the game and dreamlo, so the
+            # refresh button always asks the live service.
+            url = f"{PUBLIC_BOARD_READ}?t={int(time.time() * 1000)}"
             req = urllib.request.Request(
-                PUBLIC_BOARD_READ, headers={"User-Agent": "RollForLuck/1.0"})
+                url, headers={"User-Agent": "RollForLuck/1.0",
+                              "Cache-Control": "no-cache"})
             with urllib.request.urlopen(req, timeout=8) as response:
                 payload = json.loads(response.read(500_000).decode("utf-8"))
             entries = parse_public_board(payload)
@@ -2085,6 +2938,34 @@ class RollForLuck:
             self._net_queue.put(("public_delete", name, ""))
         except Exception as exc:
             self._net_queue.put(("public_delete", name, str(exc)[:120]))
+
+    def _public_clear_worker(self):
+        """Owner-only: wipe every score on the shared board for every player."""
+        try:
+            req = urllib.request.Request(
+                PUBLIC_BOARD_CLEAR, headers={"User-Agent": "RollForLuck/1.0"})
+            with urllib.request.urlopen(req, timeout=12) as response:
+                body = response.read(200).decode("utf-8", "replace").strip()
+            if body and not body.upper().startswith("OK"):
+                raise RuntimeError(body[:120])
+            self._net_queue.put(("public_clear", True, ""))
+        except Exception as exc:
+            self._net_queue.put(("public_clear", False, str(exc)[:120]))
+
+    def _clear_world_board(self):
+        """Start a board-wide clear. Returns False when it cannot be started."""
+        if not PUBLIC_BOARD_ENABLED or self._public_clearing:
+            return False
+        self._public_clearing = True
+        self._public_error = ""
+        self._public_publish_error = ""
+        self._public_entries = []
+        self._public_loaded = True
+        self._public_last_update = time.time()
+        if self._chosen_tab == "leaderboard":
+            self._refresh_leaderboard()
+        threading.Thread(target=self._public_clear_worker, daemon=True).start()
+        return True
 
     def _public_delete_async(self, key):
         if not PUBLIC_BOARD_ENABLED or not key:
@@ -2202,11 +3083,13 @@ class RollForLuck:
                 and not self._public_name_conflict
                 and now - self._public_last_publish >= PUBLIC_PUBLISH_SECONDS):
             self._public_publish()
-        if (self._public_available() and not self._public_fetching
+        if (self._public_read_available()
                 and (not self._public_loaded
                      or (self._chosen_tab == "leaderboard"
                          and self._lb_view == "world"))
                 and now - self._public_last_fetch >= PUBLIC_REFRESH_SECONDS):
+            # _request_public_board also unsticks a fetch that never reported
+            # back, so it must be called even while _public_fetching is set.
             self._request_public_board()
 
     def _drain_net_queue(self):
@@ -2295,6 +3178,23 @@ class RollForLuck:
                     self._public_remove_local(key)
                     if str(key) == str(self._pending_public_delete or ""):
                         self._pending_public_delete = ""
+            elif kind == "public_clear":
+                _, ok, error = message
+                self._public_clearing = False
+                if ok:
+                    self._public_entries = []
+                    self._public_loaded = True
+                    self._public_last_update = time.time()
+                    self._public_last_fetch = 0.0
+                    self._public_name_conflict = False
+                    self._public_dirty = False
+                    self._public_error = ""
+                    self._public_publish_error = ""
+                    self.root.after(900, self._request_public_board)
+                else:
+                    self._public_error = " ".join(str(error).split())
+                if self._chosen_tab == "leaderboard":
+                    self._refresh_leaderboard()
 
     def _refresh_username_ui(self):
         name = self.state.get("username", "Player")
@@ -2373,10 +3273,75 @@ class RollForLuck:
             "Skip the dice cutscene instantly. Unlocked by the Fast Roll upgrade.")
         self.set_fast_btn.configure(command=self.toggle_fast)
 
-        self.set_sound_btn = make_row(
-            "🔊 Sound",
-            "Chime when a Rainbow+ roll lands.")
-        self.set_sound_btn.configure(command=self.toggle_sound)
+        def make_slider_row(title, desc, key, command, preview=None):
+            card = tk.Frame(page, bg=PANEL, padx=12, pady=10)
+            card.pack(fill="x", pady=(0, 8))
+            left = tk.Frame(card, bg=PANEL)
+            left.pack(side="left", fill="x", expand=True)
+            tk.Label(left, text=title, font=("Segoe UI", 11, "bold"),
+                     bg=PANEL, fg=TEXT, anchor="w").pack(fill="x")
+            tk.Label(left, text=desc, font=("Segoe UI", 9),
+                     bg=PANEL, fg=MUTED, anchor="w", justify="left").pack(fill="x")
+            right = tk.Frame(card, bg=PANEL)
+            right.pack(side="right", padx=(10, 0))
+            value = int(self.state.get(key, 0))
+            value_label = tk.Label(right, text=f"{value}%", width=4, anchor="e",
+                                   font=("Segoe UI", 10, "bold"),
+                                   bg=PANEL, fg=ACCENT)
+            scale = tk.Scale(right, from_=0, to=100, orient="horizontal",
+                             length=150, resolution=1, showvalue=0,
+                             bg=PANEL, fg=TEXT, troughcolor=PANEL2,
+                             highlightthickness=0, bd=0, sliderrelief="flat",
+                             activebackground=ACCENT, command=command)
+            scale.set(value)
+            scale.pack(side="left")
+            value_label.pack(side="left", padx=(8, 0))
+            if preview is not None:
+                scale.bind("<ButtonRelease-1>",
+                           lambda e: (self.save_state(), preview()))
+            else:
+                scale.bind("<ButtonRelease-1>", lambda e: self.save_state())
+            return scale, value_label
+
+        self.music_scale, self.music_volume_label = make_slider_row(
+            "🎵 Music volume", "Looping background soundtrack. 0% mutes it.",
+            "music_volume", self._on_music_volume,
+            preview=self._start_music_preview)
+        self.sfx_scale, self.sfx_volume_label = make_slider_row(
+            "🔊 SFX volume", "Dice rolls, purchases and rare-roll chimes.",
+            "sfx_volume", self._on_sfx_volume,
+            preview=self._preview_sfx)
+
+        track_card = tk.Frame(page, bg=PANEL, padx=12, pady=9)
+        track_card.pack(fill="x", pady=(0, 8))
+        track_left = tk.Frame(track_card, bg=PANEL)
+        track_left.pack(side="left", fill="x", expand=True)
+        tk.Label(track_left, text="🎧 Music playlist",
+                 font=("Segoe UI", 11, "bold"), bg=PANEL, fg=TEXT,
+                 anchor="w").pack(fill="x")
+        tk.Label(track_left,
+                 text=(f"{len(MUSIC_TRACKS)} original songs rotate "
+                       "automatically. Skip or pause any time."),
+                 font=("Segoe UI", 9), bg=PANEL, fg=MUTED,
+                 anchor="w").pack(fill="x")
+        track_right = tk.Frame(track_card, bg=PANEL)
+        track_right.pack(side="right", padx=(10, 0))
+        self.music_track_label = tk.Label(
+            track_right, text="", font=("Segoe UI", 9, "bold"),
+            bg=PANEL, fg="#9de3ff", anchor="e")
+        self.music_track_label.pack(side="left", padx=(0, 8))
+        self.music_pause_btn = tk.Button(
+            track_right, text="▶ PLAY", font=("Segoe UI", 9, "bold"),
+            bd=0, padx=10, pady=6, bg="#2e3f4a", fg=TEXT, cursor="hand2",
+            activebackground="#3d5566", activeforeground=TEXT,
+            command=self._toggle_music)
+        self.music_pause_btn.pack(side="left", padx=(0, 6))
+        self.music_next_btn = tk.Button(
+            track_right, text="NEXT ⏭", font=("Segoe UI", 9, "bold"),
+            bd=0, padx=10, pady=6, bg="#2e3f4a", fg=TEXT, cursor="hand2",
+            activebackground="#3d5566", activeforeground=TEXT,
+            command=self._next_music_track)
+        self.music_next_btn.pack(side="left")
 
         self.set_public_btn = make_row(
             "🌍 Public leaderboard",
@@ -2446,10 +3411,152 @@ class RollForLuck:
         self._update_settings_buttons()
         self._dirty = True
 
-    def toggle_sound(self):
-        self.state["sound"] = not self.state["sound"]
-        self._update_settings_buttons()
+    def _init_audio(self):
+        if (getattr(self, "_audio", None) is not None
+                or getattr(self, "_audio_starting", False)
+                or getattr(self, "_audio_closing", False)):
+            return
+        self._audio_starting = True
+
+        def build_audio():
+            try:
+                audio = AudioEngine(
+                    self.state.get("music_volume", DEFAULT_MUSIC_VOLUME),
+                    self.state.get("sfx_volume", DEFAULT_SFX_VOLUME),
+                    self.state.get("music_track", 0),
+                )
+                if getattr(self, "_audio_closing", False):
+                    audio.close()
+                    return
+                self._audio = audio
+                # The MCI worker may still be generating the first-run
+                # soundtrack. start_music() queues the request, so playback
+                # begins as soon as the audio thread is ready.
+                audio.start_music()
+            except Exception:
+                self._audio = None
+            finally:
+                self._audio_starting = False
+
+        threading.Thread(target=build_audio, daemon=True).start()
+
+    def _sync_music_track(self):
+        audio = getattr(self, "_audio", None)
+        if audio is not None and audio.available:
+            track = max(0, min(len(MUSIC_TRACKS) - 1, audio.music_track))
+        else:
+            track = max(0, min(len(MUSIC_TRACKS) - 1, _coerce_int(
+                self.state.get("music_track", 0), 0)))
+        if track != self._music_track_shown:
+            self._music_track_shown = track
+            if hasattr(self, "music_track_label"):
+                self.music_track_label.configure(
+                    text=(f"Track {track + 1}/{len(MUSIC_TRACKS)} · "
+                          f"{MUSIC_TRACKS[track]['name']}"))
+        if hasattr(self, "music_pause_btn"):
+            playing = bool(audio is not None and audio.available
+                           and audio.music_playing)
+            self.music_pause_btn.configure(
+                text="⏸ PAUSE" if playing else "▶ PLAY")
+        if self.state.get("music_track") != track:
+            self.state["music_track"] = track
+            self._dirty = True
+
+    def _toggle_music(self):
+        audio = getattr(self, "_audio", None)
+        if audio is None:
+            self._init_audio()
+            return
+        if audio.available and audio.music_playing:
+            audio.stop_music()
+        else:
+            volume = _coerce_int(
+                self.state.get("music_volume", DEFAULT_MUSIC_VOLUME),
+                DEFAULT_MUSIC_VOLUME)
+            if volume <= 0:
+                volume = DEFAULT_MUSIC_VOLUME
+                self.state["music_volume"] = volume
+                self._dirty = True
+                if hasattr(self, "music_scale"):
+                    self.music_scale.set(volume)
+                if hasattr(self, "music_volume_label"):
+                    self.music_volume_label.configure(text=f"{volume}%")
+            audio.set_music_volume(volume)
+            audio.start_music()
+        self._music_track_shown = -1
+        self._sync_music_track()
+
+    def _next_music_track(self):
+        audio = getattr(self, "_audio", None)
+        if audio is not None and audio.available:
+            audio.next_track()
+        track = max(0, min(len(MUSIC_TRACKS) - 1, _coerce_int(
+            self.state.get("music_track", 0), 0)))
+        if audio is not None and audio.available:
+            track = max(0, min(len(MUSIC_TRACKS) - 1, audio.music_track))
+        else:
+            track = (track + 1) % len(MUSIC_TRACKS)
+            self.state["music_track"] = track
+        self._music_track_shown = -1
+        self._sync_music_track()
         self._dirty = True
+        self.save_state()
+
+    def _start_music_preview(self):
+        if getattr(self, "_audio", None) is None:
+            self._init_audio()
+        audio = getattr(self, "_audio", None)
+        if audio is not None:
+            audio.set_music_volume(
+                self.state.get("music_volume", DEFAULT_MUSIC_VOLUME))
+
+    def _apply_sfx_volume(self):
+        if getattr(self, "_audio", None) is None:
+            self._init_audio()
+        audio = getattr(self, "_audio", None)
+        if audio is not None:
+            audio.set_sfx_volume(
+                self.state.get("sfx_volume", DEFAULT_SFX_VOLUME))
+
+    def _preview_sfx(self):
+        self._apply_sfx_volume()
+        self._play_sfx("buy")
+
+    def _on_music_volume(self, raw):
+        try:
+            value = max(0, min(100, int(round(float(raw)))))
+        except (TypeError, ValueError):
+            return
+        self.state["music_volume"] = value
+        self._dirty = True
+        if hasattr(self, "music_volume_label"):
+            self.music_volume_label.configure(text=f"{value}%")
+
+    def _on_sfx_volume(self, raw):
+        try:
+            value = max(0, min(100, int(round(float(raw)))))
+        except (TypeError, ValueError):
+            return
+        self.state["sfx_volume"] = value
+        self._dirty = True
+        if hasattr(self, "sfx_volume_label"):
+            self.sfx_volume_label.configure(text=f"{value}%")
+
+    def _play_sfx(self, name):
+        if _coerce_int(self.state.get("sfx_volume", DEFAULT_SFX_VOLUME)) <= 0:
+            return
+        audio = getattr(self, "_audio", None)
+        if audio is not None and audio.available:
+            audio.play_sfx(name)
+            return
+        # Fallback for machines where MCI is unavailable: keep the rare-roll
+        # chime working with the old system sound, but never beep on every roll.
+        if winsound is not None and name in ("tier", "big"):
+            try:
+                winsound.PlaySound("SystemAsterisk",
+                                   winsound.SND_ALIAS | winsound.SND_ASYNC)
+            except Exception:
+                pass
 
     def cycle_color_mode(self):
         order = ("random", "tier", "rainbow")
@@ -2490,10 +3597,20 @@ class RollForLuck:
         self.set_star_btn.configure(text="ON" if on else "OFF",
                                     bg="#2e4a38" if on else PANEL2,
                                     fg="#9dffc4" if on else DIM)
-        sound = self.state["sound"]
-        self.set_sound_btn.configure(text="ON" if sound else "OFF",
-                                     bg="#2e4a38" if sound else PANEL2,
-                                     fg="#9dffc4" if sound else DIM)
+        if hasattr(self, "music_scale"):
+            music = max(0, min(100, _coerce_int(
+                self.state.get("music_volume", DEFAULT_MUSIC_VOLUME),
+                DEFAULT_MUSIC_VOLUME)))
+            self.music_scale.set(music)
+            self.music_volume_label.configure(text=f"{music}%")
+        if hasattr(self, "sfx_scale"):
+            sfx = max(0, min(100, _coerce_int(
+                self.state.get("sfx_volume", DEFAULT_SFX_VOLUME),
+                DEFAULT_SFX_VOLUME)))
+            self.sfx_scale.set(sfx)
+            self.sfx_volume_label.configure(text=f"{sfx}%")
+        if hasattr(self, "music_track_label"):
+            self._sync_music_track()
         public_on = bool(self.state.get("public_on", True))
         self.set_public_btn.configure(
             text="ON" if public_on else "OFF",
@@ -2521,30 +3638,81 @@ class RollForLuck:
     # roll fine, but anything bigger is already past the Decimal exponent cap.
     LUCK_CURVE_CAP = 1e12
 
+    def _rebirth_luck_bonus(self, rebirths=None):
+        """Permanent luck from rebirths, with diminishing returns.
+
+        Each rebirth is worth less than the one before, so even a huge bulk
+        rebirth stays sane. The result still grows without a hard cap.
+        """
+        if rebirths is None:
+            rebirths = self.state.get("rebirths", 0)
+        try:
+            if isinstance(rebirths, Decimal):
+                if not rebirths.is_finite() or rebirths <= 0:
+                    return 0.0
+                # Avoid float(Decimal('1e1000000')) while keeping useful
+                # precision for every realistic save.
+                if rebirths.adjusted() > 300:
+                    rough = (rebirths.adjusted() + 1) * 3.32192809489
+                    return min(self.LUCK_CURVE_CAP,
+                               REBIRTH_LUCK_STEP * rough)
+                count = float(rebirths)
+            else:
+                count = float(rebirths)
+        except (ArithmeticError, OverflowError, TypeError, ValueError):
+            return 0.0
+        if not math.isfinite(count) or count <= 0:
+            return 0.0
+        return min(self.LUCK_CURVE_CAP,
+                   REBIRTH_LUCK_STEP * math.log2(1.0 + count))
+
+    def _format_curve(self, value):
+        if value >= 10_000:
+            return fmt_number(value)
+        return f"{value:,.2f}"
+
     def luck_curve(self):
         try:
             luck = self.state["upgrades"]["luck"]
-            rebirths = self.state["rebirths"]
-            if isinstance(luck, Decimal) or isinstance(rebirths, Decimal):
-                bonus = (Decimal("1.25")
-                         + Decimal("0.12") * luck
-                         + Decimal("0.5") * rebirths)
-                if not bonus.is_finite():
+            if isinstance(luck, Decimal):
+                if not luck.is_finite() or luck > Decimal("1e15"):
                     return self.LUCK_CURVE_CAP
-                if bonus >= Decimal(str(self.LUCK_CURVE_CAP)):
-                    return self.LUCK_CURVE_CAP
-                return float(bonus)
-            value = 1.25 + 0.12 * luck + 0.5 * rebirths
+                luck = float(luck)
+            else:
+                luck = float(luck)
+            if not math.isfinite(luck):
+                return self.LUCK_CURVE_CAP
+            value = (LUCK_BASE
+                     + LUCK_PER_LEVEL * max(0.0, luck)
+                     + self._rebirth_luck_bonus())
         except (ArithmeticError, OverflowError, TypeError, ValueError):
-            return self.LUCK_CURVE_CAP
+            return LUCK_BASE
         if not math.isfinite(value) or value > self.LUCK_CURVE_CAP:
             return self.LUCK_CURVE_CAP
-        return value
+        return max(LUCK_BASE, value)
 
     def _auto_interval(self):
         if self.state["upgrades"]["autoroll"] <= 0:
             return None
-        return max(0.4, 4.0 * (0.8 ** self.state["upgrades"]["autospeed"]))
+        return max(0.5, 4.0 * (0.82 ** self.state["upgrades"]["autospeed"]))
+
+    def _crit_chance(self):
+        try:
+            level = float(self.state["upgrades"]["crit"])
+            if not math.isfinite(level):
+                level = 40.0
+        except (OverflowError, TypeError, ValueError):
+            level = 40.0
+        return min(CRIT_CHANCE_CAP, max(0.0, CRIT_PER_LEVEL * level))
+
+    def _fortune_mult(self):
+        try:
+            level = float(self.state["upgrades"]["fortune"])
+        except (OverflowError, TypeError, ValueError):
+            return 1e18
+        if not math.isfinite(level):
+            return 1e18
+        return min(1e18, 1.0 + FORTUNE_PER_LEVEL * max(0.0, level))
 
     def _roll_one(self):
         if self._force_next is not None:
@@ -2567,10 +3735,7 @@ class RollForLuck:
         else:
             val = number_from_log10(log10_value)
         crit = False
-        try:
-            crit_chance = min(1.0, 0.02 * self.state["upgrades"]["crit"])
-        except (OverflowError, TypeError):
-            crit_chance = 1.0
+        crit_chance = self._crit_chance()
         if crit_chance > 0 and random.random() < crit_chance:
             crit = True
             try:
@@ -2590,11 +3755,9 @@ class RollForLuck:
         if amount <= 0:
             return
         try:
-            mult = 1 + 0.2 * self.state["upgrades"]["fortune"]
+            mult = self._fortune_mult()
         except (OverflowError, TypeError):
             mult = 1.0
-        if not math.isfinite(mult) or mult > 1e18:
-            mult = 1e18
         gain = int(amount * mult)
         self.state["lp"] += gain
         self.state["total_lp"] += gain
@@ -2638,6 +3801,7 @@ class RollForLuck:
     def do_roll(self):
         if self._scene_active:
             return
+        self._play_sfx("roll")
         self._suppress_auto_until = time.perf_counter() + 1.8
         count = 1 if self._force_next is not None else 1 + self.state["upgrades"]["multi"]
         results = [self._roll_one() for _ in range(count)]
@@ -2699,7 +3863,7 @@ class RollForLuck:
             text=fmt_number(self.state["rebirths"]))
         luck = self.luck_curve()
         self.stat_labels["luck"].configure(
-            text=("∞" if luck >= 1e18 else f"{luck:.2f}"))
+            text=("∞" if luck >= 1e18 else self._format_curve(luck)))
 
     def _update_lp_badges(self):
         text = f"💎 {fmt_number(self.state['lp'])} LP"
@@ -3756,16 +4920,14 @@ class RollForLuck:
         self.canvas.delete("particle")
 
     def _maybe_chime(self, tier_index):
-        if winsound is None or not self.state["sound"]:
+        if not self.state.get("sound", True):
+            return
+        if _coerce_int(self.state.get("sfx_volume", DEFAULT_SFX_VOLUME)) <= 0:
             return
         now = time.time()
         if tier_index >= 6 and now - self._last_chime > 4.0:
             self._last_chime = now
-            try:
-                winsound.PlaySound("SystemAsterisk",
-                                   winsound.SND_ALIAS | winsound.SND_ASYNC)
-            except Exception:
-                pass
+            self._play_sfx("big" if tier_index >= 9 else "tier")
 
     # ------------------------------------------------------------ upgrades ui
     def _upgrade_cost(self, key, level):
@@ -3798,7 +4960,8 @@ class RollForLuck:
             ui = self.up_buttons[key]
 
             if key == "luck":
-                info = f"Lv {level} · luck curve {self.luck_curve():.2f}"
+                info = (f"Lv {fmt_number(level)} · luck curve "
+                        f"{self._format_curve(self.luck_curve())}")
             elif key == "autoroll":
                 info = ("Bought · auto rolls every "
                         f"{self._auto_interval():.1f}s") if level else "Buy once to unlock automatic rolls"
@@ -3806,15 +4969,17 @@ class RollForLuck:
                 if self.state["upgrades"]["autoroll"] == 0:
                     info = "Requires Auto Roller"
                 else:
-                    info = f"Lv {level} · auto every {self._auto_interval():.1f}s"
+                    info = f"Lv {fmt_number(level)} · auto every {self._auto_interval():.1f}s"
             elif key == "fastroll":
                 info = "Owned ✓ · toggle it in Settings" if level else "Buy once to unlock the FAST toggle"
             elif key == "multi":
-                info = f"Lv {level} · {1 + level} result(s) per click"
+                info = f"Lv {fmt_number(level)} · {fmt_number(1 + level)} result(s) per click"
             elif key == "fortune":
-                info = f"Lv {level} · +{20 * level}% LP"
+                info = (f"Lv {fmt_number(level)} · "
+                        f"+{fmt_number((self._fortune_mult() - 1) * 100)}% LP")
             else:
-                info = f"Lv {level} · {2 * level}% crit chance"
+                info = (f"Lv {fmt_number(level)} · "
+                        f"{self._crit_chance() * 100:.1f}% crit chance")
             ui["info"].configure(text=info)
 
             if key == "autospeed" and self.state["upgrades"]["autoroll"] == 0:
@@ -3839,13 +5004,21 @@ class RollForLuck:
         can = self.state["total_lp"] >= REBIRTH_COST
         need = max(0, REBIRTH_COST - self.state["total_lp"])
         max_bulk = self._rebirths_available()
-        bonus = 50 * self.state["rebirths"]
+        current_bonus = self._rebirth_luck_bonus()
+        try:
+            next_bonus = self._rebirth_luck_bonus(
+                self.state["rebirths"] + 1)
+        except (ArithmeticError, TypeError, ValueError):
+            next_bonus = self.LUCK_CURVE_CAP
         self.rebirth_info.configure(
-            text=(f"Rebirths: {fmt_number(self.state['rebirths'])} · +{fmt_number(bonus)}% luck"
-                  f" · {fmt_number(need)} LP to go · bulk max {fmt_number(max_bulk)}"
+            text=(f"Rebirths: {fmt_number(self.state['rebirths'])} · "
+                  f"+{self._format_curve(current_bonus)} luck curve"
+                  f" · {fmt_number(need)} LP to go"
+                  f" · bulk max {fmt_number(max_bulk)}"
                   if not can else
                   f"Rebirths: {fmt_number(self.state['rebirths'])} · READY"
-                  f" · bulk max {fmt_number(max_bulk)} · +{fmt_number(50 * (self.state['rebirths'] + 1))}% next")
+                  f" · bulk max {fmt_number(max_bulk)}"
+                  f" · +{self._format_curve(next_bonus)} next")
         )
         self.rebirth_btn.configure(
             state="normal" if can else "disabled",
@@ -3887,6 +5060,7 @@ class RollForLuck:
         self._update_lp_badges()
         self._update_fast_button()
         self._update_auto_button()
+        self._play_sfx("buy")
         self.save_state()
 
     def _rebirths_available(self):
@@ -3942,11 +5116,16 @@ class RollForLuck:
         count = max(1, min(count, available))
         cost = REBIRTH_COST * count
         new_total = self.state["rebirths"] + count
+        old_bonus = self._rebirth_luck_bonus()
+        try:
+            new_bonus = self._rebirth_luck_bonus(new_total)
+        except (ArithmeticError, TypeError, ValueError):
+            new_bonus = self.LUCK_CURVE_CAP
         if not messagebox.askyesno(
             "Rebirth",
             f"Spend {fmt_number(cost)} total LP for {fmt_number(count)} rebirth(s)?\n\n"
-            f"+{fmt_number(50 * count)}% permanent luck now, "
-            f"+{fmt_number(50 * new_total)}% total.\n\n"
+            f"+{self._format_curve(max(0.0, new_bonus - old_bonus))} luck curve now, "
+            f"+{self._format_curve(new_bonus)} total.\n\n"
             "Your Index, best roll, name and leaderboard are kept.",
         ):
             return
@@ -3964,10 +5143,11 @@ class RollForLuck:
         self._dirty = True
         self.save_state()
         self._refresh_all()
+        self._play_sfx("big")
         messagebox.showinfo(
             "Rebirth",
-            f"Reborn ×{fmt_number(count)}! Permanent luck bonus: "
-            f"+{fmt_number(50 * new_total)}% 🍀")
+            f"Reborn ×{fmt_number(count)}! Luck curve is now "
+            f"{self._format_curve(self.luck_curve())} 🍀")
 
     # -------------------------------------------------------------- index ui
     def _tier_range_text(self, tier):
@@ -4004,6 +5184,15 @@ class RollForLuck:
                       or new_public_owner())
         kept_public = bool(self.state.get("public_on", True))
         kept_sound = bool(self.state.get("sound", True))
+        kept_music = max(0, min(100, _coerce_int(
+            self.state.get("music_volume", DEFAULT_MUSIC_VOLUME),
+            DEFAULT_MUSIC_VOLUME)))
+        kept_sfx = max(0, min(100, _coerce_int(
+            self.state.get("sfx_volume", DEFAULT_SFX_VOLUME),
+            DEFAULT_SFX_VOLUME)))
+        kept_music_track = max(
+            0, min(len(MUSIC_TRACKS) - 1,
+                   _coerce_int(self.state.get("music_track", 0), 0)))
         kept_star = bool(self.state.get("star_spin", True))
         kept_color = str(self.state.get("color_mode", "random"))
         if kept_color not in ("random", "tier", "rainbow"):
@@ -4032,6 +5221,9 @@ class RollForLuck:
         self.state["public_season"] = season_index()
         self.state["public_on"] = kept_public
         self.state["sound"] = kept_sound
+        self.state["music_volume"] = kept_music
+        self.state["sfx_volume"] = kept_sfx
+        self.state["music_track"] = kept_music_track
         self.state["star_spin"] = kept_star
         self.state["color_mode"] = kept_color
         self.state["last_reset_epoch"] = int(time.time())
@@ -4072,21 +5264,24 @@ class RollForLuck:
         self._wipe_progress()
 
     def owner_force_reset(self):
-        """Owner-only reset. Wipes all progress but never the player name."""
+        """Owner-only reset: local progress and the shared world board."""
         if not self._owner_unlocked:
             return
         name = self.state.get("username", "Player")
         if not messagebox.askyesno(
             "Owner force reset",
-            f"Return the entire save to square zero?\n\n"
+            f"Reset EVERYTHING for every player?\n\n"
             f"Player name kept: {name}\n"
             "LP, upgrades, rebirths, index, rolls, best and personal "
-            "leaderboard are erased. Your world-board entry is removed.\n\n"
+            "leaderboard are erased.\n\n"
+            "⚠ The entire world leaderboard is cleared for ALL players, "
+            "not just this save.\n\n"
             "This cannot be undone.",
             parent=self._admin_win or self.root,
         ):
             return
         self._wipe_progress()
+        self._clear_world_board()
         self._admin_refresh_status()
 
     def _refresh_all(self):
@@ -4274,6 +5469,20 @@ class RollForLuck:
             side="left")
         btn(body, "REPUBLISH BEST", self.admin_republish_best, 26).pack(
             fill="x", pady=(2, 2))
+        clear_all = tk.Button(
+            body, text="☠ RESET ALL PLAYERS — CLEAR WORLD BOARD",
+            font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=7,
+            bg="#5a2436", fg="#ffb3c1", cursor="hand2",
+            activebackground="#7a3048", activeforeground="#ffffff",
+            command=self.admin_reset_all_players)
+        clear_all.pack(fill="x", pady=(2, 3))
+        tk.Label(
+            body,
+            text=("Wipes every score for every player. Your local save is "
+                  "kept; everyone starts again at zero on the world board."),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480,
+        ).pack(fill="x", pady=(0, 2))
 
         section("TOOLS")
         row = tk.Frame(body, bg="#120d1c")
@@ -4552,6 +5761,49 @@ class RollForLuck:
         self._request_public_board(force=True)
         self._admin_apply(disqualify=False)
 
+    def admin_reset_all_players(self):
+        """Owner-only: clear the shared leaderboard for every player."""
+        if not self._owner_unlocked:
+            return
+        if not PUBLIC_BOARD_ENABLED:
+            messagebox.showinfo(
+                "Reset all players",
+                "The public world board is disabled in this build.",
+                parent=self._admin_win or self.root)
+            return
+        if self._public_clearing:
+            return
+        if not messagebox.askyesno(
+                "Reset all players",
+                "Clear EVERY player's score from the world leaderboard?\n\n"
+                "This cannot be undone. Your local save and player name are "
+                "kept, but everyone starts again from zero on the world board.",
+                parent=self._admin_win or self.root):
+            return
+        best = _coerce_number(self.state.get("best", 0))
+        owner = str(self.state.get("public_owner") or "")
+        name = public_safe_name(self.state.get("username", "Player"))
+        key = public_entry_key(name, owner) if best > 0 else ""
+        # Mark the current best as already published so the automatic uploader
+        # does not instantly put this save back on the cleared board. A new
+        # personal best will publish normally.
+        self.state["public_best"] = best if key else 0
+        self.state["public_name"] = key
+        self.state["public_key"] = key
+        self.state["public_season"] = season_index()
+        self._public_name_conflict = False
+        self._public_dirty = False
+        self._public_publish_error = ""
+        self._dirty = True
+        self.save_state()
+        if not self._clear_world_board():
+            messagebox.showinfo(
+                "Reset all players",
+                "The world board could not be cleared right now. Try again shortly.",
+                parent=self._admin_win or self.root)
+            return
+        self._admin_refresh_status()
+
     def admin_refresh_board(self):
         self._public_last_fetch = 0.0
         self._request_public_board(force=True)
@@ -4756,6 +6008,7 @@ class RollForLuck:
             pass
 
     def _auto_roll(self):
+        self._play_sfx("roll")
         count = 1 if self._force_next is not None else 1 + self.state["upgrades"]["multi"]
         results = [self._roll_one() for _ in range(count)]
         self._apply_results(results)
@@ -4771,18 +6024,33 @@ class RollForLuck:
             self._drain_net_queue()
             self._refresh_stats()
             self._update_lp_badges()
+            self._sync_music_track()
             if self._chosen_tab == "upgrades":
                 self._refresh_upgrade_cards()
             now = time.time()
             self._public_tick(now)
             if self._dirty and now - self._last_save > 1.5:
                 self.save_state()
-            self.root.after(400, self._tick)
         except tk.TclError:
             return
+        except Exception:
+            # A single bad frame must never stop the heartbeat: leaderboard
+            # refresh, auto-roll and autosave all depend on it rescheduling.
+            pass
+        finally:
+            try:
+                self.root.after(400, self._tick)
+            except tk.TclError:
+                pass
 
     def on_close(self):
+        self._audio_closing = True
         self.save_state()
+        if getattr(self, "_audio", None) is not None:
+            try:
+                self._audio.close()
+            except Exception:
+                pass
         self.root.destroy()
 
 
