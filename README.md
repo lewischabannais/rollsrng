@@ -1,0 +1,82 @@
+# Roll for Luck
+
+A single-file dice clicker game for Windows, built with Python's standard
+library and Tkinter. Roll for absurd numbers, buy upgrades, rebirth, fill the
+index, and climb the worldwide leaderboard.
+
+## Run
+
+```powershell
+python roll_for_luck.py
+```
+
+On Windows the game relaunches itself under `pythonw.exe`, so no console
+window stays open. There are no third-party dependencies.
+
+Progress is stored next to the game in `roll_for_luck_save.json`. Player names
+are preserved by every reset, including the owner force reset, and duplicate
+names are refused while the shared board is active.
+
+## Features
+
+- Rolls go from 1 to effectively infinite values; huge results switch to
+  scientific notation and never clamp.
+- Multi Roll shows every die side by side and keeps every result in the
+  newest-first recent feed.
+- Animated result text, shaking that scales with rarity, star reveals, critical
+  rolls, particles, and an optional Fast mode.
+- 521 generated gradient palettes with three color modes:
+  - **RANDOM** picks a fresh palette for every roll.
+  - **TIER** keeps each rarity's signature colors.
+  - **RAINBOW** animates the full spectrum.
+- Upgrades, bulk rebirths, a permanent roll index, and a personal leaderboard.
+- Shared world leaderboard with five-week seasons and a visible next-reset
+  date. Scores published after using admin cheats are disqualified locally.
+- Unique player names per season. A name already claimed by another player is
+  refused before it can be published.
+- Settings for public sharing, star animation, sound, Fast mode, and more.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| Click **ROLL** | Roll the dice |
+| Enter | Roll (while not editing a text field) |
+| `Ctrl+Shift+A` | Open the owner/admin panel |
+
+## Owner / admin panel
+
+The owner panel is protected by a strong password stored locally in
+`roll_for_luck_owner_password.txt`. The file is generated on first use and is
+excluded from Git, so it is never uploaded.
+
+Admin tools include LP presets, stat editors, bulk upgrades, tier discovery,
+name and leaderboard tools, world-board controls, save backups, save-folder
+shortcuts, and an owner force reset that keeps the player's name.
+
+Cheats mark the save as `admin_used`, which disables future world-board
+publishing from that save. Clear, rule-abiding progress is required to appear
+on the shared board.
+
+## Leaderboard seasons
+
+Seasons are derived from a fixed UTC anchor, so every copy of the game agrees
+on the current season without a server clock. Each season lasts 35 days
+(5 weeks); the leaderboard and admin panel show the next reset date.
+
+## Publishing the game
+
+The repository is intended to be published as `rollsrng`. Run the helper after
+authenticating GitHub CLI:
+
+```powershell
+.\publish.ps1
+```
+
+The script tracks `roll_for_luck.py`, `README.md`, `.gitignore`, and itself.
+It refuses to publish the save file or the owner password. Every update is
+committed and pushed to the `main` branch, creating the `rollsrng` repository
+if it does not exist yet.
+
+Requirements for publishing: Git and GitHub CLI (`gh`) on `PATH`, with
+`gh auth login` completed once.

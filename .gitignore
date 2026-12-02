@@ -1,0 +1,15 @@
+# Player progress and private owner data must never be published.
+roll_for_luck_save.json
+roll_for_luck_save_backup_*.json
+roll_for_luck_owner_password.txt
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.zip
+
+# Local editor / OS junk
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

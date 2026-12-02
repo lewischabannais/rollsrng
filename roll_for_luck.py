@@ -1,0 +1,4818 @@
+#!/usr/bin/env python3
+"""Roll for Luck -- a dice clicker game with animated rolls, upgrades and an index.
+
+Single-file tkinter app, standard library only. Progress is saved in
+roll_for_luck_save.json next to this script.
+"""
+
+import colorsys
+import hmac
+import json
+import math
+import os
+import queue
+import random
+import secrets
+import string
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import tkinter.font as tkfont
+import urllib.parse
+import urllib.request
+import webbrowser
+from collections import deque
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR, getcontext, localcontext
+from tkinter import messagebox, simpledialog, ttk
+
+try:
+    import winsound
+except Exception:  # pragma: no cover - non-Windows
+    winsound = None
+
+SAVE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "roll_for_luck_save.json")
+OWNER_PASSWORD_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "roll_for_luck_owner_password.txt",
+)
+GAME_VERSION = "2.0.0"
+
+REBIRTH_COST = 1_000_000
+
+# World leaderboard seasons. Every player derives the same dates from this
+# fixed anchor, so no server-side clock is needed. 5 weeks = 35 days.
+SEASON_DAYS = 35
+SEASON_SECONDS = SEASON_DAYS * 24 * 60 * 60
+SEASON_ANCHOR = int(datetime(2026, 12, 2, tzinfo=timezone.utc).timestamp())
+
+# --- palette -----------------------------------------------------------------
+BG = "#0b0e1a"
+PANEL = "#141a2e"
+PANEL2 = "#1b2340"
+CARD = "#1d2542"
+TEXT = "#e9edff"
+MUTED = "#8f9ac2"
+DIM = "#525c80"
+ACCENT = "#ffd166"
+
+# --- tiers -------------------------------------------------------------------
+# kind: solid | gradient | rainbow
+TIERS = [
+    {"name": "Lucky",      "lo": 1,             "hi": 50,             "kind": "solid",    "color": "#3ddc84", "name_color": "#3ddc84", "reward": 1,          "fx": 0},
+    {"name": "Blessed",    "lo": 51,            "hi": 500,            "kind": "solid",    "color": "#5aa9ff", "name_color": "#5aa9ff", "reward": 5,          "fx": 0},
+    {"name": "Chosen",     "lo": 501,           "hi": 5_000,          "kind": "solid",    "color": "#c17bff", "name_color": "#c17bff", "reward": 25,         "fx": 1},
+    {"name": "Divine",     "lo": 5_001,         "hi": 50_000,         "kind": "solid",    "color": "#ffd166", "name_color": "#ffd166", "reward": 150,        "fx": 1},
+    {"name": "Mythic",     "lo": 50_001,        "hi": 500_000,        "kind": "solid",    "color": "#ff6b6b", "name_color": "#ff6b6b", "reward": 1_000,      "fx": 2},
+    {"name": "Frostbound", "lo": 500_001,       "hi": 5_000_000,      "kind": "gradient", "c1": "#ffffff", "c2": "#54d7ff", "name_color": "#bfefff", "reward": 10_000,     "fx": 2},
+    {"name": "Rainbow",    "lo": 5_000_001,     "hi": 50_000_000,     "kind": "rainbow",  "name_color": "#ffb3d1", "reward": 100_000,    "fx": 2},
+    {"name": "Prismatic",  "lo": 50_000_001,    "hi": 500_000_000,    "kind": "rainbow",  "name_color": "#ffd1f0", "reward": 500_000,    "fx": 3},
+    {"name": "Ethereal",   "lo": 500_000_001,   "hi": 5_000_000_000,  "kind": "rainbow",  "name_color": "#e0c3ff", "reward": 2_500_000,  "fx": 3},
+    {"name": "Infinity",   "lo": 5_000_000_001, "hi": math.inf,       "kind": "rainbow",  "name_color": "#ffffff", "reward": 10_000_000, "fx": 3},
+]
+
+# Random 3-stop gradients for the result number and star. Rainbow tiers keep
+# their animated rainbow, but still use these as accents for the name/star.
+TIER_PALETTES = {
+    "Lucky": [
+        ("#eaffd6", "#a8ff8f", "#3ddc84"),
+        ("#d6fff2", "#7dffd0", "#1fb98b"),
+        ("#f0ffb3", "#baff6b", "#55c21f"),
+        ("#e6fff8", "#8fffdc", "#4fd1a0"),
+        ("#f6ffe0", "#d4ff7a", "#8fdc1f"),
+        ("#e0fff6", "#7affd4", "#19bf9a"),
+        ("#fffde0", "#fff28a", "#d4c21f"),
+        ("#e6ffe6", "#9fffa8", "#3ddc5c"),
+        ("#e6fff2", "#9fffd4", "#2fb88f"),
+        ("#f4ffe6", "#c9ff8f", "#6fcc1f"),
+        ("#e0fff0", "#8fffc4", "#19a86b"),
+        ("#fffce0", "#f2ffa8", "#b3cc1f"),
+    ],
+    "Blessed": [
+        ("#e6f6ff", "#8fd4ff", "#3d7bff"),
+        ("#d9fbff", "#7de8ff", "#2fa8ff"),
+        ("#eef0ff", "#9fb3ff", "#4f6bff"),
+        ("#f0ffff", "#9ff0ff", "#5a7dff"),
+        ("#e0f0ff", "#9fc9ff", "#4f8fff"),
+        ("#e0ffff", "#8ff0ff", "#2fb8d4"),
+        ("#f0f0ff", "#c3c9ff", "#6f7dff"),
+        ("#e6f9ff", "#a8e6ff", "#5aa9ff"),
+        ("#e6f0ff", "#a8c4ff", "#5a6bff"),
+        ("#e0fbff", "#8fe6ff", "#2f8fd4"),
+        ("#eef6ff", "#b3d4ff", "#6f8fff"),
+        ("#e6ffff", "#a8ffff", "#2fb8c4"),
+    ],
+    "Chosen": [
+        ("#ffe6ff", "#d99bff", "#8a3dff"),
+        ("#f3e6ff", "#c17bff", "#ff6bd6"),
+        ("#e6e0ff", "#a88bff", "#6f3dff"),
+        ("#ffe0f5", "#d48bff", "#7a5cff"),
+        ("#f6e6ff", "#d4b3ff", "#9b5cff"),
+        ("#ffe6f6", "#e69bff", "#c13dff"),
+        ("#e6e6ff", "#b3b3ff", "#6f6fff"),
+        ("#ffe6f0", "#ffb3d9", "#d44fa8"),
+        ("#f0e6ff", "#c9a8ff", "#8a4fff"),
+        ("#ffe6ff", "#e6a8ff", "#b34fd4"),
+        ("#e6e0ff", "#b3a8ff", "#6f4fd4"),
+        ("#ffe6f0", "#ffb3e6", "#d44fb3"),
+    ],
+    "Divine": [
+        ("#fffbe0", "#ffe08a", "#ffb300"),
+        ("#fff3c4", "#ffd166", "#ff8a00"),
+        ("#fff9f0", "#ffe6a8", "#e0a800"),
+        ("#fffde6", "#ffdf6b", "#ff9f1c"),
+        ("#fffdf0", "#fff0b3", "#ffd166"),
+        ("#fff8e0", "#ffdc8a", "#ffb84f"),
+        ("#fffaf0", "#ffe6c3", "#ffc46b"),
+        ("#ffffff", "#fff3b3", "#ffd700"),
+        ("#fffdf0", "#ffe6a8", "#ffc44f"),
+        ("#fff8e6", "#ffd9a8", "#ffb36b"),
+        ("#fffff0", "#fff2c4", "#e6c41f"),
+        ("#fffbe6", "#ffe6b3", "#ffcc4f"),
+    ],
+    "Mythic": [
+        ("#ffe6e6", "#ff8f8f", "#d61f2b"),
+        ("#ffe0d6", "#ff7a5c", "#ff9f1c"),
+        ("#ffd9e6", "#ff6b9d", "#c81d5a"),
+        ("#fff0d6", "#ff9f5c", "#e03616"),
+        ("#ffe6d6", "#ffb38a", "#ff6b3d"),
+        ("#ffe0e0", "#ff9f9f", "#e0364f"),
+        ("#fff0d6", "#ffc98a", "#ff8f1f"),
+        ("#ffd6e0", "#ff8fb3", "#d61f5a"),
+        ("#ffe6e6", "#ffa8a8", "#d44f4f"),
+        ("#ffe0d6", "#ffb38f", "#e65c2f"),
+        ("#ffd9e6", "#ff8fb3", "#c41f6b"),
+        ("#fff0e6", "#ffc4a8", "#e67a4f"),
+    ],
+    "Frostbound": [
+        ("#ffffff", "#bff3ff", "#54d7ff"),
+        ("#f0fdff", "#8fe6ff", "#4a7dff"),
+        ("#ffffff", "#b3f0ff", "#7a5cff"),
+        ("#e6fff9", "#8fffe0", "#3dc2ff"),
+        ("#e6f6ff", "#a8d4ff", "#5a7dff"),
+        ("#ffffff", "#d4f0ff", "#8fb3ff"),
+        ("#f0ffff", "#b3f0ff", "#4fd4e6"),
+        ("#e6f0ff", "#a8c9ff", "#6f8fff"),
+        ("#f6f0ff", "#d4c4ff", "#8f7aff"),
+        ("#ffffff", "#c4f0ff", "#5aa9ff"),
+    ],
+    "Rainbow": [
+        ("#ffb3d1", "#ffe08a", "#8fe6ff"),
+        ("#b3ffd6", "#8fe6ff", "#ffb3f0"),
+    ],
+    "Prismatic": [
+        ("#fff0ff", "#ffb3f0", "#a06bff"),
+        ("#ffd1f0", "#ff8fd8", "#5aa9ff"),
+        ("#e6f0ff", "#9fd4ff", "#ff6bd6"),
+        ("#fff6e6", "#ffd9a8", "#ff6bd6"),
+    ],
+    "Ethereal": [
+        ("#f6f0ff", "#e0c3ff", "#9b7bff"),
+        ("#ffffff", "#c3d4ff", "#8f6bff"),
+        ("#f0e6ff", "#d4b3ff", "#ff8fd8"),
+        ("#e6ffff", "#b3f0ff", "#9b7bff"),
+    ],
+    "Infinity": [
+        ("#ffffff", "#8fe6ff", "#ff8fd8"),
+        ("#ffffff", "#ffd166", "#ff6bff"),
+        ("#e9edff", "#8fe6ff", "#a06bff"),
+        ("#ffffff", "#a8ffcf", "#5aa9ff"),
+        ("#fff6e6", "#ffb3d1", "#8fe6ff"),
+    ],
+}
+
+# Extra tier-specific palettes. Keeping each tier in its own color family means
+# the result text still communicates rarity, even with a much wider palette.
+TIER_PALETTES["Lucky"].extend([
+    ("#f0ffe0", "#c9ff7a", "#6fcc1f"),
+    ("#e0fff0", "#9fffc4", "#2fb87a"),
+    ("#f6ffe6", "#dcffb3", "#8fbf3d"),
+    ("#e6fff8", "#8fffdc", "#3dbf9a"),
+    ("#eaffd6", "#baff6b", "#55c21f"),
+    ("#d9ffe6", "#7dffb3", "#1fa86b"),
+    ("#f0fff0", "#c4ffa8", "#5ca82f"),
+    ("#e6ffe6", "#9fffa8", "#3dbf5c"),
+])
+TIER_PALETTES["Blessed"].extend([
+    ("#eef6ff", "#b3d4ff", "#6f8fff"),
+    ("#e6f6ff", "#8fd4ff", "#3d7bff"),
+    ("#e0f0ff", "#9fc9ff", "#4f8fff"),
+    ("#f0f8ff", "#c3e0ff", "#7a9fff"),
+    ("#e6ffff", "#a8ffff", "#2fb8c4"),
+    ("#e0fbff", "#8fe6ff", "#2f8fd4"),
+    ("#f0f4ff", "#b3c4ff", "#5a6bff"),
+    ("#e6f9ff", "#a8e6ff", "#5aa9ff"),
+])
+TIER_PALETTES["Chosen"].extend([
+    ("#f0e6ff", "#c9a8ff", "#8a4fff"),
+    ("#ffe6ff", "#e6a8ff", "#b34fd4"),
+    ("#e6e0ff", "#b3a8ff", "#6f4fd4"),
+    ("#ffe6f0", "#ffb3e6", "#d44fb3"),
+    ("#f6e6ff", "#d4b3ff", "#9b5cff"),
+    ("#ffe6f5", "#ff9fd6", "#a83dbf"),
+    ("#e6e6ff", "#b3b3ff", "#5c5cda"),
+    ("#f0e0ff", "#c48fff", "#7a2fbf"),
+])
+TIER_PALETTES["Divine"].extend([
+    ("#fff8e6", "#ffd9a8", "#ffb36b"),
+    ("#fffff0", "#fff2c4", "#e6c41f"),
+    ("#fffbe6", "#ffe6b3", "#ffcc4f"),
+    ("#fff6d6", "#ffdf8a", "#e0a800"),
+    ("#fffaf0", "#ffe9c4", "#ffb84f"),
+    ("#fffde0", "#ffeaa8", "#d4a81f"),
+    ("#fff4e6", "#ffd4a8", "#ff9f3d"),
+    ("#fffdf6", "#fff0c4", "#e6b83d"),
+])
+TIER_PALETTES["Mythic"].extend([
+    ("#ffe6e6", "#ffa8a8", "#d44f4f"),
+    ("#ffe0d6", "#ffb38f", "#e65c2f"),
+    ("#ffd9e6", "#ff8fb3", "#c41f6b"),
+    ("#fff0e6", "#ffc4a8", "#e67a4f"),
+    ("#ffd6d6", "#ff7a7a", "#c41f3d"),
+    ("#ffe6d6", "#ff9f6b", "#d43d1f"),
+    ("#ffd9d9", "#ff8f7a", "#bf2f2f"),
+    ("#fff0d6", "#ffc46b", "#e05a1f"),
+])
+TIER_PALETTES["Frostbound"].extend([
+    ("#ffffff", "#c4f0ff", "#5aa9ff"),
+    ("#f0ffff", "#a8f0ff", "#3d9fd4"),
+    ("#e6f0ff", "#a8c9ff", "#6f8fff"),
+    ("#f6f0ff", "#d4c4ff", "#8f7aff"),
+    ("#e0ffff", "#8ff0ff", "#2fb8c4"),
+    ("#f0f8ff", "#b3d4ff", "#4f7dda"),
+    ("#e6fff9", "#8fffe0", "#3dc2ff"),
+    ("#f0f0ff", "#c3c9ff", "#6f7dff"),
+])
+TIER_PALETTES["Rainbow"].extend([
+    ("#ffc4e6", "#ffe6a8", "#a8ffd4"),
+    ("#a8f0ff", "#ffb3f0", "#fff0a8"),
+    ("#ffd6a8", "#a8ffd6", "#b3c4ff"),
+    ("#e6ffa8", "#a8d4ff", "#ffb3d6"),
+    ("#ffa8c4", "#a8ffe6", "#e6c4ff"),
+    ("#c4fff0", "#ffc4a8", "#a8b3ff"),
+    ("#fff0a8", "#ffa8f0", "#a8fff0"),
+    ("#b3ffc4", "#c4a8ff", "#ffd6a8"),
+])
+TIER_PALETTES["Prismatic"].extend([
+    ("#ffffff", "#b3f0ff", "#ff8fd8"),
+    ("#fff0ff", "#a8c4ff", "#ffb3a8"),
+    ("#e6fff0", "#ffb3f0", "#8f8fff"),
+    ("#f0f0ff", "#ffd1a8", "#a8ffd4"),
+    ("#ffe6ff", "#8fe6ff", "#ffd166"),
+    ("#f0ffff", "#d4a8ff", "#ff8fa8"),
+    ("#ffffff", "#ffb3d1", "#8fffcf"),
+    ("#e6f0ff", "#ffc4a8", "#c4a8ff"),
+])
+TIER_PALETTES["Ethereal"].extend([
+    ("#ffffff", "#d4c4ff", "#8f6bff"),
+    ("#f0f0ff", "#c3d4ff", "#ff9fd6"),
+    ("#e6f6ff", "#b3e0ff", "#c4a8ff"),
+    ("#f6e6ff", "#d4b3ff", "#7a5cff"),
+    ("#e6fff6", "#a8ffd4", "#8f8fff"),
+    ("#ffe6f6", "#ffb3e0", "#a88fff"),
+    ("#f0e6ff", "#c4a8ff", "#5c3dbf"),
+    ("#e6f0ff", "#a8c4ff", "#d48fff"),
+])
+TIER_PALETTES["Infinity"].extend([
+    ("#ffffff", "#b3ffd6", "#5aa9ff"),
+    ("#fff6e6", "#ffd1a8", "#a06bff"),
+    ("#e6ffff", "#a8f0ff", "#ff8fd8"),
+    ("#fff0ff", "#d4a8ff", "#8fe6ff"),
+    ("#f0fff0", "#c4ffa8", "#ffd166"),
+    ("#fff0e6", "#ffb3a8", "#8f8fff"),
+    ("#e6f0ff", "#a8c4ff", "#ffb3f0"),
+    ("#f6fff6", "#c4ffd4", "#7a9fff"),
+])
+
+# Extra palettes shared by every tier, so two rolls of the same rarity can look
+# completely different instead of always cycling the same rainbow.
+COLOR_THEMES = [
+    ("#7dffd0", "#54d7ff", "#a06bff"),   # aurora
+    ("#ffe08a", "#ff9f1c", "#d61f2b"),   # ember
+    ("#b3f0ff", "#4fd1ff", "#2b5cff"),   # ocean
+    ("#eaff6b", "#8fff3d", "#1fbf5a"),   # toxic
+    ("#ffb3f0", "#c17bff", "#6f3dff"),   # royal
+    ("#fffbe0", "#ffd166", "#ff8a00"),   # solar
+    ("#e0c3ff", "#9b7bff", "#4a1f8f"),   # void
+    ("#ffe6f0", "#ff8fb3", "#d61f5a"),   # rose
+    ("#d6ffe6", "#5cffb3", "#0e9f5a"),   # emerald
+    ("#ffd166", "#ff8f5c", "#ff4f8b"),   # sunset
+    ("#c3d4ff", "#8f6bff", "#ff6bd6"),   # galaxy
+    ("#ffffff", "#bff3ff", "#4a7dff"),   # ice
+    ("#fffde6", "#ffdf6b", "#e0a800"),   # gold
+    ("#ffd6a8", "#ff6b3d", "#a80e2b"),   # magma
+    ("#d6fff8", "#3dffd6", "#3d7bff"),   # cyber
+    ("#ffe6f5", "#ff9fd6", "#ff5ca8"),   # bubblegum
+    ("#ffd6f5", "#ff8fd8", "#7d5cff"),   # orchid
+    ("#d6fff0", "#54ffc4", "#0e8f6b"),   # seafoam
+    ("#fff0d6", "#ffc46b", "#e05a1f"),   # peach
+    ("#e6ecff", "#8fa8ff", "#3d4dff"),   # cobalt
+    ("#f0e6ff", "#b38fff", "#5c1fbf"),   # amethyst
+    ("#e6fff0", "#8fffc4", "#2fb88f"),   # mint
+    ("#fff6d6", "#ffe066", "#d4a800"),   # honey
+    ("#d6e6ff", "#5c8fff", "#1f3fbf"),   # sapphire
+    ("#ffd6d6", "#ff7a7a", "#c41f3d"),   # crimson
+    ("#d6ffe6", "#3dff8f", "#0b9f4f"),   # lime
+    ("#ffd6e6", "#ff6b9d", "#a81f5a"),   # flamingo
+    ("#e6f0ff", "#9fc4ff", "#5a6bff"),   # periwinkle
+    ("#fff2d6", "#ffd98a", "#d48f1f"),   # amber
+    ("#e0fff6", "#7affd4", "#19a89a"),   # aqua
+    ("#f6e6ff", "#d9a8ff", "#8f3dff"),   # lavender
+    ("#e6ffe6", "#b3ff8f", "#4fbf1f"),   # grass
+    ("#ffd9e6", "#ff8fb3", "#d61f6b"),   # raspberry
+    ("#d9f0ff", "#8fd4ff", "#2f6bff"),   # azure
+    ("#fff0e6", "#ffc4a8", "#e06b3d"),   # coral
+    ("#e6ffff", "#8ffff0", "#2fd4d4"),   # turquoise
+    ("#ffe6ff", "#ff9fff", "#bf3dff"),   # magenta
+    ("#e6f6ff", "#a8d4ff", "#5a8fff"),   # sky
+    ("#f0fff0", "#c4ffa8", "#7abf2f"),   # pear
+    ("#ffd6d6", "#ff9f5c", "#c44f1f"),   # rust
+    ("#f0e6ff", "#b38fff", "#6b2fbf"),   # grape
+]
+
+# Extra palettes keep each tier's identity while making repeats feel fresh.
+_TIER_PALETTE_EXTRAS = {
+    "Lucky": [
+        ("#f0fff0", "#c4ff8f", "#4fbf1f"),
+        ("#e6ffd6", "#a8ff6b", "#2f9f3d"),
+        ("#f6ffe6", "#d4ff9f", "#7ac41f"),
+        ("#e0fff0", "#8fffc4", "#19a86b"),
+        ("#f0ffe0", "#c9ff7a", "#6f9f1f"),
+        ("#e6fff6", "#9fffd4", "#2fb88f"),
+        ("#fafff0", "#dcffb3", "#8fbf3d"),
+        ("#e0fff8", "#7fffe0", "#1fa89a"),
+    ],
+    "Blessed": [
+        ("#f0f8ff", "#b3e0ff", "#4f8fff"),
+        ("#e6f3ff", "#8fc4ff", "#2f6bff"),
+        ("#f0f0ff", "#b3bfff", "#5a6bff"),
+        ("#e0f6ff", "#9fd9ff", "#2f8fb8"),
+        ("#f6f8ff", "#c3d4ff", "#6f7dff"),
+        ("#e0f0ff", "#8fbfff", "#3d5cff"),
+        ("#e6ffff", "#a8f0ff", "#2fb8d4"),
+        ("#eef4ff", "#b3c9ff", "#4f6bda"),
+    ],
+    "Chosen": [
+        ("#f6e6ff", "#c9a8ff", "#8a4fff"),
+        ("#ffe6ff", "#e6a8ff", "#b34fd4"),
+        ("#e6e0ff", "#b3a8ff", "#6f4fd4"),
+        ("#ffe6f0", "#ffb3e6", "#d44fb3"),
+        ("#f0e6ff", "#d4b3ff", "#9b5cff"),
+        ("#ffe6f5", "#ff9fd6", "#a83dbf"),
+        ("#e6e6ff", "#b3b3ff", "#5c5cda"),
+        ("#f0e0ff", "#c48fff", "#7a2fbf"),
+    ],
+    "Divine": [
+        ("#fff8e6", "#ffd9a8", "#ffb36b"),
+        ("#fffff0", "#fff2c4", "#e6c41f"),
+        ("#fffbe6", "#ffe6b3", "#ffcc4f"),
+        ("#fff6d6", "#ffdf8a", "#e0a800"),
+        ("#fffaf0", "#ffe9c4", "#ffb84f"),
+        ("#fffde0", "#ffeaa8", "#d4a81f"),
+        ("#fff4e6", "#ffd4a8", "#ff9f3d"),
+        ("#fffdf6", "#fff0c4", "#e6b83d"),
+    ],
+    "Mythic": [
+        ("#ffe6e6", "#ffa8a8", "#d44f4f"),
+        ("#ffe0d6", "#ffb38f", "#e65c2f"),
+        ("#ffd9e6", "#ff8fb3", "#c41f6b"),
+        ("#fff0e6", "#ffc4a8", "#e67a4f"),
+        ("#ffd6d6", "#ff7a7a", "#c41f3d"),
+        ("#ffe6d6", "#ff9f6b", "#d43d1f"),
+        ("#ffd9d9", "#ff8f7a", "#bf2f2f"),
+        ("#fff0d6", "#ffc46b", "#e05a1f"),
+    ],
+    "Frostbound": [
+        ("#ffffff", "#c4f0ff", "#5aa9ff"),
+        ("#f0ffff", "#a8f0ff", "#3d9fd4"),
+        ("#e6f0ff", "#a8c9ff", "#6f8fff"),
+        ("#f6f0ff", "#d4c4ff", "#8f7aff"),
+        ("#e0ffff", "#8ff0ff", "#2fb8c4"),
+        ("#f0f8ff", "#b3d4ff", "#4f7dda"),
+        ("#e6fff9", "#8fffe0", "#3dc2ff"),
+        ("#f0f0ff", "#c3c9ff", "#6f7dff"),
+    ],
+    "Rainbow": [
+        ("#ffc4e6", "#ffe6a8", "#a8ffd4"),
+        ("#a8f0ff", "#ffb3f0", "#fff0a8"),
+        ("#ffd6a8", "#a8ffd6", "#b3c4ff"),
+        ("#e6ffa8", "#a8d4ff", "#ffb3d6"),
+        ("#ffa8c4", "#a8ffe6", "#e6c4ff"),
+        ("#c4fff0", "#ffc4a8", "#a8b3ff"),
+        ("#fff0a8", "#ffa8f0", "#a8fff0"),
+        ("#b3ffc4", "#c4a8ff", "#ffd6a8"),
+        ("#ffb3a8", "#a8ff8f", "#a8d4ff"),
+        ("#e6a8ff", "#a8fff0", "#ffe08a"),
+    ],
+    "Prismatic": [
+        ("#ffffff", "#b3f0ff", "#ff8fd8"),
+        ("#fff0ff", "#a8c4ff", "#ffb3a8"),
+        ("#e6fff0", "#ffb3f0", "#8f8fff"),
+        ("#f0f0ff", "#ffd1a8", "#a8ffd4"),
+        ("#ffe6ff", "#8fe6ff", "#ffd166"),
+        ("#f0ffff", "#d4a8ff", "#ff8fa8"),
+        ("#ffffff", "#ffb3d1", "#8fffcf"),
+        ("#e6f0ff", "#ffc4a8", "#c4a8ff"),
+        ("#fff6e6", "#8ffff0", "#ff9fd6"),
+        ("#f6e6ff", "#a8e6ff", "#ffe6a8"),
+    ],
+    "Ethereal": [
+        ("#ffffff", "#d4c4ff", "#8f6bff"),
+        ("#f0f0ff", "#c3d4ff", "#ff9fd6"),
+        ("#e6f6ff", "#b3e0ff", "#c4a8ff"),
+        ("#f6e6ff", "#d4b3ff", "#7a5cff"),
+        ("#e6fff6", "#a8ffd4", "#8f8fff"),
+        ("#ffe6f6", "#ffb3e0", "#a88fff"),
+        ("#f0e6ff", "#c4a8ff", "#5c3dbf"),
+        ("#e6f0ff", "#a8c4ff", "#d48fff"),
+        ("#f6ffff", "#c4f0ff", "#9b7bff"),
+        ("#fff0f6", "#e6c4ff", "#8f7aff"),
+    ],
+    "Infinity": [
+        ("#ffffff", "#b3ffd6", "#5aa9ff"),
+        ("#fff6e6", "#ffd1a8", "#a06bff"),
+        ("#e6ffff", "#a8f0ff", "#ff8fd8"),
+        ("#fff0ff", "#d4a8ff", "#8fe6ff"),
+        ("#f0fff0", "#c4ffa8", "#ffd166"),
+        ("#fff0e6", "#ffb3a8", "#8f8fff"),
+        ("#e6f0ff", "#a8c4ff", "#ffb3f0"),
+        ("#f6fff6", "#c4ffd4", "#7a9fff"),
+        ("#fffde6", "#ffe6a8", "#ff9fd6"),
+        ("#f0e6ff", "#c4b3ff", "#a8fff0"),
+    ],
+}
+for _tier_name, _extra_palettes in _TIER_PALETTE_EXTRAS.items():
+    TIER_PALETTES[_tier_name].extend(_extra_palettes)
+del _TIER_PALETTE_EXTRAS, _tier_name, _extra_palettes
+
+# Rainbow is a rare bonus for the top tiers, not the default look.
+RAINBOW_CHANCE = {"Rainbow": 1.0, "Prismatic": 0.30, "Ethereal": 0.20, "Infinity": 0.12}
+
+# --- upgrades ----------------------------------------------------------------
+UPGRADES = {
+    "luck":      {"name": "🍀 Luck Charm", "desc": "Bigger, luckier rolls (+0.12 luck curve).", "base": 25, "growth": 1.6, "max": None},
+    "autoroll":  {"name": "⚡ Auto Roller", "desc": "Buy once to unlock automatic rolls every 4s.", "base": 500, "growth": 2.0, "max": 1},
+    "autospeed": {"name": "🏃 Auto Speed", "desc": "Auto Roller is 20% faster per level (min 0.4s).", "base": 100, "growth": 1.7, "max": 15},
+    "fastroll":  {"name": "⚡ Fast Roll", "desc": "Buy once to unlock the FAST toggle — skips the whole dice scene.", "base": 1_000, "growth": 2.0, "max": 1},
+    "multi":     {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level.", "base": 100, "growth": 2.0, "max": None},
+    "fortune":   {"name": "💎 Fortune", "desc": "+20% Luck Points earned per level.", "base": 75, "growth": 1.7, "max": None},
+    "crit":      {"name": "🎯 Crit Luck", "desc": "+2% chance per level that a roll is x10.", "base": 150, "growth": 1.8, "max": None},
+}
+UPGRADE_ORDER = ["luck", "autoroll", "autospeed", "fastroll", "multi", "fortune", "crit"]
+
+STAR_MIN = 20_000          # spinning star appears at 20k+
+NAME_TWO = 50_000          # 50k+: name builds 2 letters at a time
+NAME_ONE = 500_000         # 500k+: name builds 1 letter at a time
+MAX_EXACT_DIGITS = 10_000  # keep normal numbers as ints; bigger values use Decimal
+LEADERBOARD_SIZE = 10      # rows shown on the personal and world boards
+USERNAME_MAX = 20
+
+# --- public leaderboard ------------------------------------------------------
+# dreamlo is a free, no-signup leaderboard service. This board is already
+# created for Roll for Luck; the public id is safe to share and the write id
+# only lets the game publish, replace and delete scores.
+PUBLIC_BOARD_ENABLED = True
+PUBLIC_BOARD_PUBLIC = "6b1079418f40bba050841649"
+PUBLIC_BOARD_PRIVATE = "VX0eTqz_8Eeqdhifgip8QAOzduQok-ak6saFiQv8mhCw"
+PUBLIC_BOARD_PAGE = f"http://dreamlo.com/lb/{PUBLIC_BOARD_PUBLIC}"
+PUBLIC_BOARD_READ = f"http://dreamlo.com/lb/{PUBLIC_BOARD_PUBLIC}/json"
+PUBLIC_BOARD_WRITE = f"http://dreamlo.com/lb/{PUBLIC_BOARD_PRIVATE}"
+PUBLIC_TAG = "RFL2"
+PUBLIC_LEGACY_TAG = "RFL1"
+PUBLIC_RESET_TAG = "RFLRESET"
+PUBLIC_RESET_NAME = "__rfl_reset__"
+PUBLIC_SCORE_SCALE = 1_000_000
+PUBLIC_SCORE_CAP = 9_000_000_000_000_000_000
+# A season offset keeps the newest season's entries above older seasons on the
+# score-sorted service. Within one season the log score still decides ranking.
+PUBLIC_SEASON_STEP = 1_000_000_000_000_000
+PUBLIC_REFRESH_SECONDS = 45
+PUBLIC_PUBLISH_SECONDS = 20
+PUBLIC_META_SECONDS = 90
+# Decimal exponents are cheap, so give the game room for numbers far past
+# anything a player can realistically reach. The headroom below the limit is
+# used for crit multiplication and other small arithmetic.
+DECIMAL_EXP_LIMIT = 999_999_999_999_999
+_getctx = getcontext()
+_getctx.Emax = DECIMAL_EXP_LIMIT
+_getctx.Emin = -DECIMAL_EXP_LIMIT
+
+LUCK_NAMES = {
+    "Lucky": ["Pocket Pebble", "Lucky Sneeze", "Clover Tickle", "Penny Find",
+              "Rabbit's Foot", "Lucky Puddle", "Four-Leaf Fumble", "Copper Wink",
+              "Horseshoe Hop", "Dice Goblin", "Wishbone Snap", "Lucky Sock",
+              "Bright Side", "Small Fortune", "Coin Flip", "Charm Bracelet"],
+    "Blessed": ["Blue Moon", "Wishing Coin", "Shooting Spark", "Blessed Breeze",
+                "Angel's Wink", "Silver Lining", "Halo Hum", "Chapel Bell",
+                "Sky Feather", "Star Blessing", "Gentle Tide", "Lucky Prayer",
+                "Cloud Nine", "Seraph Song", "Dawn Chorus", "Holy Roll"],
+    "Chosen": ["Chosen One", "Violet Omen", "Fate's Wink", "Star Marked",
+               "Purple Comet", "Destiny's Nudge", "Oracle's Glance", "Thread of Fate",
+               "Amethyst Sign", "Prophecy Piece", "Cosmic Nod", "Chosen Path",
+               "Rune of Luck", "Twilight Pact", "Seer's Smile", "Fate String"],
+    "Divine": ["Halo Glow", "Divine Choir", "Golden Hymn", "Sunforged Luck",
+               "Heaven's Coin", "Seraph's Smile", "Radiant Vow", "Celestial Crown",
+               "Golden Halo", "Sanctum Light", "Miracle Bloom", "Angelic Chime",
+               "Sunlit Prayer", "Sacred Spark", "Glory Beam", "Eden's Echo"],
+    "Mythic": ["Crimson Comet", "Dragon's Breath", "Blood Moon", "Phoenix Drop",
+               "Titan's Gift", "Scarlet Storm", "Ember Crown", "Wyrm's Hoard",
+               "Inferno Kiss", "Hydra's Luck", "Ruby Roar", "Fireborn Fate",
+               "Molten Star", "Dragonheart", "Blazing Omen", "Cinder Throne"],
+    "Frostbound": ["Frozen Crown", "Aurora Shard", "Glacier Heart", "Winter's Kiss",
+                   "Cryo Halo", "Permafrost Gem", "Snowfall Wish", "Icebloom",
+                   "Frostlight", "Frozen Star", "Boreal Hush", "Diamond Snow",
+                   "Glacier Song", "Winter Crown", "Polar Spark", "Frozen Fate"],
+    "Rainbow": ["Chromatic Wish", "Prism Rain", "Rainbow Road", "Sevenfold Luck",
+                "Spectrum Song", "Kaleido Star", "Colorstorm", "Prism Break",
+                "Rainbow Serpent", "Spectrum Bloom", "Paint the Sky",
+                "Iridescent Dream", "Vivid Fortune", "Chroma Cascade",
+                "Rainbow Vein", "Hue Shift"],
+    "Prismatic": ["Prismatic Storm", "Diamond Aurora", "Spectrum Tsunami",
+                  "Facet of Fate", "Luminous Fracture", "Chrome Mirage",
+                  "Crystal Prism", "Refraction", "Opal Skies", "Diamond Rain",
+                  "Kaleidoscope", "Light Split", "Faceted Star", "Rainbow Glass",
+                  "Prism Crown", "Spectral Gem"],
+    "Ethereal": ["Ethereal Bloom", "Ghostlight", "Void Petal", "Phantom Halo",
+                 "Soul Spark", "Astral Whisper", "Spirit Veil", "Dreamlight",
+                 "Spectral Tide", "Wraith's Wish", "Nebula Breath", "Soulfire",
+                 "Astral Bloom", "Ghost Star", "Phantom Luck", "Dreamweave"],
+    "Infinity": ["The Endless Roll", "One in Everything", "Beyond Chance",
+                 "Infinity ∞", "The Final Star", "Everything, Everywhere",
+                 "Ouroboros", "Limitless", "The Last Number", "Alpha and Omega",
+                 "Forever Falling", "Infinite Jest", "The Great Maybe",
+                 "All Possibility", "End of Luck", "The Unbounded"],
+}
+
+
+# --- seasons, owner key and player identity ----------------------------------
+def season_index(now=None):
+    current = time.time() if now is None else float(now)
+    return max(0, int((current - SEASON_ANCHOR) // SEASON_SECONDS))
+
+
+def season_bounds(now=None):
+    current = time.time() if now is None else float(now)
+    index = season_index(current)
+    start = SEASON_ANCHOR + index * SEASON_SECONDS
+    return index, start, start + SEASON_SECONDS
+
+
+def season_banner(now=None):
+    current = time.time() if now is None else float(now)
+    index, _, end = season_bounds(current)
+    days = max(0, int(math.ceil((end - current) / 86400.0)))
+    date = time.strftime("%b %d, %Y", time.localtime(end)).upper()
+    return f"SEASON {index + 1}  ·  NEXT RESET {date}  ·  {days} DAYS"
+
+
+def season_date_text(ts):
+    return time.strftime("%b %d, %Y", time.localtime(ts))
+
+
+def generate_owner_password(length=36):
+    """Create a strong, mixed-class password for the local owner file."""
+    alphabet = (string.ascii_letters + string.digits
+                + "!@#$%^&*()-_=+[]{};:,.?")
+    required = [
+        secrets.choice(string.ascii_lowercase),
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.digits),
+        secrets.choice("!@#$%^&*()-_=+[]{};:,.?"),
+    ]
+    rest = [secrets.choice(alphabet) for _ in range(max(8, length - len(required)))]
+    chars = required + rest
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+def read_owner_password(path=None):
+    path = path or OWNER_PASSWORD_PATH
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    return line
+    except OSError:
+        return ""
+    return ""
+
+
+def ensure_owner_password(path=None):
+    """Return the owner password, creating the local file if needed."""
+    path = path or OWNER_PASSWORD_PATH
+    existing = read_owner_password(path)
+    if existing:
+        return existing
+    password = generate_owner_password()
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# Roll for Luck - owner password\n")
+            f.write("# Keep this file private. Press Ctrl+Shift+A in the game\n")
+            f.write("# and paste the line below when it asks for the password.\n")
+            f.write(password + "\n")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        return ""
+    return password
+
+
+def owner_password_matches(candidate, path=None):
+    expected = read_owner_password(path)
+    if not expected:
+        return False
+    return hmac.compare_digest(str(candidate or "").strip(), expected)
+
+
+def new_public_owner():
+    return secrets.token_hex(6)
+
+
+def default_state():
+    return {
+        "lp": 0,
+        "total_lp": 0,
+        "rolls": 0,
+        "best": 0,
+        "upgrades": {k: 0 for k in UPGRADES},
+        "index": {t["name"]: {"count": 0, "best": 0} for t in TIERS},
+        "rebirths": 0,
+        "username": "Player",
+        "leaderboard": [],
+        "admin_used": False,
+        "public_on": True,
+        "public_best": 0,
+        "public_name": "",
+        "public_key": "",
+        "public_owner": "",
+        "public_season": season_index(),
+        "last_reset_epoch": 0,
+        "fast": False,
+        "auto_on": False,
+        "star_spin": True,
+        "sound": True,
+        "color_mode": "random",
+    }
+
+
+# --- small helpers -----------------------------------------------------------
+_UNITS = [
+    "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc",
+    # short-scale -illion names beyond decillion
+    "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Od", "Nd", "Vg",
+    "Uvg", "Dvg", "Tvg", "Qavg", "Qivg", "Sxvg", "Spvg", "Ocvg", "Novg",
+    "Tg", "Utg", "Dtg",
+]
+_UNIT_POWERS = {unit.upper(): 3 * (i + 1) for i, unit in enumerate(_UNITS)}
+
+
+def _sci_number(n):
+    """Format a huge number as scientific notation without float overflow."""
+    d = n if isinstance(n, Decimal) else Decimal(n)
+    if d == 0:
+        return "0"
+    sign = "-" if d < 0 else ""
+    d = abs(d)
+    exponent = d.adjusted()
+    with localcontext() as ctx:
+        ctx.prec = 18
+        ctx.Emax = DECIMAL_EXP_LIMIT
+        ctx.Emin = -DECIMAL_EXP_LIMIT
+        mantissa = d.scaleb(-exponent)
+        s = f"{mantissa:.2f}"
+    if s.startswith("10"):
+        exponent += 1
+        s = "1"
+    s = s.rstrip("0").rstrip(".")
+    return f"{sign}{s}e+{exponent}"
+
+
+def number_from_log10(log10_value):
+    """Build a value from its base-10 logarithm.
+
+    Normal rolls stay ordinary ints. Very large rolls become Decimals so the
+    game can keep going without allocating millions of digits.
+    """
+    if log10_value <= 0:
+        return 1
+    # Keep a little headroom so formatting and the x10 crit can never push the
+    # Decimal exponent past the global context limit.
+    log10_value = min(log10_value, DECIMAL_EXP_LIMIT - 100)
+    exponent = int(math.floor(log10_value))
+    mantissa = 10.0 ** (log10_value - exponent)
+    if exponent < 300:
+        return int(mantissa * (10 ** exponent))
+    with localcontext() as ctx:
+        ctx.prec = 18
+        ctx.Emax = DECIMAL_EXP_LIMIT
+        ctx.Emin = -DECIMAL_EXP_LIMIT
+        return Decimal(mantissa) * (Decimal(10) ** exponent)
+
+
+def fmt_number(n):
+    """Compact-ish number formatting: 1234 -> 1.2K, 1e33 -> 1Dc."""
+    try:
+        d = n if isinstance(n, Decimal) else Decimal(n)
+    except (ValueError, OverflowError, TypeError):
+        return str(n)
+    if not d.is_finite():
+        return str(n)
+    if d < 0:
+        return "-" + fmt_number(-d)
+    if d < 1000:
+        return f"{int(d):,}"
+    # Pick the unit from the decimal magnitude. This also handles values
+    # beyond the named units by falling back to scientific notation.
+    adjusted = d.adjusted()
+    exp = (adjusted // 3) * 3
+    idx = exp // 3 - 1
+    if idx >= len(_UNITS):
+        return _sci_number(d)
+    with localcontext() as ctx:
+        ctx.prec = 18
+        ctx.Emax = DECIMAL_EXP_LIMIT
+        ctx.Emin = -DECIMAL_EXP_LIMIT
+        scaled = d.scaleb(-exp)
+    if scaled >= 100:
+        s = f"{scaled:.0f}"
+        if s == "1000":
+            idx += 1
+            if idx >= len(_UNITS):
+                return _sci_number(d)
+            return "1" + _UNITS[idx]
+    elif scaled >= 10:
+        s = f"{scaled:.1f}"
+    else:
+        s = f"{scaled:.2f}"
+    s = s.rstrip("0").rstrip(".")
+    return s + _UNITS[idx]
+
+
+def _number_result(value):
+    """Keep manageable values as ints; leave giant ones as compact Decimals."""
+    if not value.is_finite() or value != value.to_integral_value():
+        raise ValueError("must be a whole number")
+    value = value.to_integral_value()
+    if value.adjusted() >= MAX_EXACT_DIGITS:
+        return value
+    return int(value)
+
+
+def parse_number(text):
+    """Parse a raw or compact number: '1234', '1,234', '22Qi', '1.5Qa', '1e300'."""
+    s = str(text).strip().lower().replace(",", "").replace("_", "").replace(" ", "")
+    if not s:
+        raise ValueError("empty number")
+    if "e" in s:
+        try:
+            value = Decimal(s)
+        except (InvalidOperation, ValueError):
+            raise ValueError("invalid number") from None
+        return _number_result(value)
+    i = len(s)
+    while i > 0 and s[i - 1].isalpha():
+        i -= 1
+    number, suffix = s[:i], s[i:].upper()
+    if not number or (suffix and suffix not in _UNIT_POWERS):
+        raise ValueError("invalid number")
+    try:
+        value = Decimal(number) * (Decimal(10) ** _UNIT_POWERS.get(suffix, 0))
+    except (InvalidOperation, ValueError):
+        raise ValueError("invalid number") from None
+    return _number_result(value)
+
+
+def _coerce_number(value, default=0):
+    """Load a saved number, including values serialized as Decimal strings."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, Decimal)):
+        try:
+            return max(0, value)
+        except (InvalidOperation, TypeError):
+            return default
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return default
+        if abs(value) < 1e18:
+            return max(0, int(value))
+        return Decimal(str(value))
+    if isinstance(value, str):
+        try:
+            return parse_number(value)
+        except ValueError:
+            return default
+    return default
+
+
+def _coerce_int(value, default=0):
+    """Load an integer stat, preserving admin-sized Decimals exactly."""
+    n = _coerce_number(value, default)
+    if isinstance(n, Decimal):
+        if n > 10 ** 18:
+            return n.to_integral_value(rounding=ROUND_FLOOR)
+        return int(n)
+    try:
+        return int(n)
+    except (OverflowError, ValueError, TypeError):
+        return default
+
+
+def _json_default(value):
+    if isinstance(value, Decimal):
+        return str(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+# --- public leaderboard helpers ---------------------------------------------
+def public_safe_name(name):
+    """Make a name safe for the leaderboard URL without changing its look."""
+    text = " ".join(str(name or "").split())[:USERNAME_MAX]
+    for ch in "*/?#|\\~":
+        text = text.replace(ch, "")
+    text = text.strip()
+    if text.casefold() == PUBLIC_RESET_NAME:
+        text = "Player"
+    return text or "Player"
+
+
+def public_entry_key(name, owner):
+    """Unique hosted entry key; the display name stays clean."""
+    token = "".join(ch for ch in str(owner or "") if ch.isalnum())[:8]
+    base = public_safe_name(name)
+    if not token:
+        return base
+    return f"{base}~{token}"
+
+
+def public_base_name(entry_name):
+    """Recover the visible player name from a unique board key."""
+    raw = " ".join(str(entry_name or "").split())
+    if "~" in raw:
+        base, token = raw.rsplit("~", 1)
+        if 6 <= len(token) <= 16 and all(c in "0123456789abcdef" for c in token.lower()):
+            return base or "Player"
+    return raw or "Player"
+
+
+def public_safe_key(key):
+    """Sanitise a hosted entry key while preserving its ~owner token."""
+    text = " ".join(str(key or "").split())[:USERNAME_MAX + 16]
+    for ch in "*/?#|\\":
+        text = text.replace(ch, "")
+    return text.strip() or "Player"
+
+
+def public_rank_score(value):
+    """Turn any roll into a sortable integer for the hosted board.
+
+    The service only accepts whole-number scores and stores large values as
+    text. A logarithmic score keeps ordering exact without ever overflowing,
+    while the original formatted roll travels in the text field.
+    """
+    number = _coerce_number(value)
+    try:
+        if number <= 0:
+            return 0
+        d = number if isinstance(number, Decimal) else Decimal(number)
+        if not d.is_finite():
+            return 0
+        with localcontext() as ctx:
+            ctx.prec = 16
+            ctx.Emax = DECIMAL_EXP_LIMIT
+            ctx.Emin = -DECIMAL_EXP_LIMIT
+            log10_value = d.log10()
+        score = int(log10_value * PUBLIC_SCORE_SCALE)
+    except (ArithmeticError, InvalidOperation, TypeError, ValueError):
+        return 0
+    return max(0, min(score, PUBLIC_SCORE_CAP))
+
+
+def public_board_score(value, season=None):
+    """Season-prefixed score so old seasons cannot crowd out the new one."""
+    season = season_index() if season is None else max(0, int(season))
+    rank = min(public_rank_score(value), PUBLIC_SEASON_STEP - 1)
+    return max(0, min(season * PUBLIC_SEASON_STEP + rank, PUBLIC_SCORE_CAP))
+
+
+def encode_public_score(value, tier, crit=False, owner="", season=None):
+    """Encode the visible roll, tier, season and unique owner token."""
+    tier = max(0, min(int(tier), len(TIERS) - 1))
+    season = season_index() if season is None else max(0, int(season))
+    owner = "".join(ch for ch in str(owner or "") if ch.isalnum())[:12]
+    display = "1 in " + fmt_number(value)
+    return (f"{PUBLIC_TAG}|{season}|{tier}|{1 if crit else 0}"
+            f"|{owner}|{display[:64]}")
+
+
+def decode_public_score(text):
+    """Decode one hosted text field; return None for unrelated junk."""
+    raw = str(text or "").strip()
+    if raw.startswith(PUBLIC_TAG + "|"):
+        parts = raw.split("|", 5)
+        if len(parts) != 6:
+            return None
+        try:
+            season = int(parts[1])
+            tier = int(parts[2])
+        except (TypeError, ValueError):
+            return None
+        if season < 0 or not 0 <= tier < len(TIERS):
+            return None
+        crit = parts[3].strip().lower() in ("1", "true", "yes")
+        owner = "".join(ch for ch in parts[4].strip() if ch.isalnum())[:12]
+        display = " ".join(parts[5].split())[:64]
+        if not display:
+            return None
+        return {"season": season, "tier": tier, "crit": crit,
+                "owner": owner, "display": display}
+    if raw.startswith(PUBLIC_LEGACY_TAG + "|"):
+        parts = raw.split("|", 3)
+        if len(parts) != 4:
+            return None
+        try:
+            tier = int(parts[1])
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= tier < len(TIERS):
+            return None
+        crit = parts[2].strip().lower() in ("1", "true", "yes")
+        display = " ".join(parts[3].split())[:64]
+        if not display:
+            return None
+        return {"season": None, "tier": tier, "crit": crit,
+                "owner": "", "display": display}
+    # Old-style plain text is accepted only if it is actually a number.
+    if raw and len(raw) <= 64:
+        try:
+            parse_number(raw)
+        except (ValueError, TypeError):
+            return None
+        return {"season": None, "tier": 0, "crit": False,
+                "owner": "", "display": raw}
+    return None
+
+
+def _public_raw_entries(payload):
+    if not isinstance(payload, dict):
+        return []
+    node = payload.get("dreamlo")
+    if not isinstance(node, dict):
+        return []
+    board = node.get("leaderboard")
+    if not isinstance(board, dict):
+        return []
+    raw_entries = board.get("entry")
+    if isinstance(raw_entries, dict):
+        raw_entries = [raw_entries]
+    if not isinstance(raw_entries, list):
+        return []
+    return raw_entries[:100]
+
+
+def _public_entry_time(item):
+    raw = str(item.get("date", "") or "").strip()
+    for fmt in ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S"):
+        try:
+            return datetime.strptime(raw, fmt).timestamp()
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    return 0.0
+
+
+def parse_public_board(payload):
+    """Read dreamlo's JSON defensively and return every valid known roll."""
+    entries = []
+    for item in _public_raw_entries(payload):
+        if not isinstance(item, dict):
+            continue
+        raw_name = " ".join(str(item.get("name", "")).split())[:40]
+        if raw_name.casefold() == PUBLIC_RESET_NAME:
+            continue
+        name = public_base_name(raw_name)
+        try:
+            score = int(str(item.get("score", "0")).strip()[:30] or "0")
+        except (TypeError, ValueError):
+            score = 0
+        decoded = decode_public_score(item.get("text"))
+        if decoded is None:
+            continue
+        entries.append({
+            "key": raw_name or "Player",
+            "name": name,
+            "score": score,
+            "season": decoded["season"],
+            "owner": decoded["owner"],
+            "tier": decoded["tier"],
+            "crit": decoded["crit"],
+            "display": decoded["display"],
+            "when": _public_entry_time(item),
+        })
+    entries.sort(key=lambda e: (e["score"], e["crit"]), reverse=True)
+    return entries
+
+
+def encode_reset_marker(epoch, nonce):
+    return f"{PUBLIC_RESET_TAG}|{int(epoch)}|{str(nonce)[:64]}"
+
+
+def find_reset_marker(payload):
+    """Return the newest owner reset marker from a dreamlo payload."""
+    best = None
+    for item in _public_raw_entries(payload):
+        if not isinstance(item, dict):
+            continue
+        raw_name = str(item.get("name", "") or "")
+        raw_text = str(item.get("text", "") or "").strip()
+        if raw_name.casefold() != PUBLIC_RESET_NAME and not raw_text.startswith(
+                PUBLIC_RESET_TAG + "|"):
+            continue
+        parts = raw_text.split("|", 2)
+        if len(parts) != 3 or parts[0] != PUBLIC_RESET_TAG:
+            continue
+        try:
+            epoch = int(float(parts[1]))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        marker = {"epoch": epoch, "nonce": " ".join(parts[2].split())[:64]}
+        if best is None or marker["epoch"] > best["epoch"]:
+            best = marker
+    return best
+
+
+def hsv_hex(h, s=0.85, v=1.0):
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, s, v)
+    return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
+
+
+def _generated_color_themes():
+    """Build a huge, evenly-spaced family of vivid three-colour themes."""
+    themes = []
+    steps = 48
+    for step in range(steps):
+        hue = step / steps
+        themes.extend([
+            # Bright complementary / triadic pairs.
+            (hsv_hex(hue, 0.82, 1.0), hsv_hex(hue + 0.08, 0.65, 1.0),
+             hsv_hex(hue + 0.50, 0.88, 0.95)),
+            (hsv_hex(hue, 0.55, 1.0), hsv_hex(hue + 1 / 3, 0.72, 1.0),
+             hsv_hex(hue + 2 / 3, 0.90, 0.95)),
+            (hsv_hex(hue, 0.90, 0.85), hsv_hex(hue + 0.12, 0.85, 1.0),
+             hsv_hex(hue + 0.24, 0.70, 1.0)),
+            # Pastel, neon, sunset and ice families.
+            (hsv_hex(hue, 0.24, 1.0), hsv_hex(hue + 0.16, 0.38, 1.0),
+             hsv_hex(hue + 0.50, 0.55, 1.0)),
+            (hsv_hex(hue, 1.0, 1.0), hsv_hex(hue + 0.04, 1.0, 0.92),
+             hsv_hex(hue + 0.50, 1.0, 0.82)),
+            (hsv_hex(hue, 0.78, 1.0), hsv_hex(hue + 0.09, 0.95, 0.95),
+             hsv_hex(hue + 0.18, 0.70, 1.0)),
+            (hsv_hex(hue, 0.30, 1.0), hsv_hex(hue - 0.12, 0.55, 1.0),
+             hsv_hex(hue - 0.30, 0.80, 0.95)),
+            (hsv_hex(hue, 0.88, 0.72), hsv_hex(hue + 0.10, 0.70, 1.0),
+             hsv_hex(hue + 0.50, 0.65, 1.0)),
+            # Split-complement and same-hue value ramps.
+            (hsv_hex(hue, 0.70, 1.0), hsv_hex(hue + 0.42, 0.78, 1.0),
+             hsv_hex(hue + 0.58, 0.62, 1.0)),
+            (hsv_hex(hue, 0.62, 0.72), hsv_hex(hue, 0.55, 0.90),
+             hsv_hex(hue, 0.45, 1.0)),
+        ])
+    return themes
+
+
+# 40 hand-picked themes + 480 generated ones = 520 shared palettes.
+COLOR_THEMES.extend(_generated_color_themes())
+
+
+def lerp_color(c1, c2, t):
+    c1 = c1.lstrip("#")
+    c2 = c2.lstrip("#")
+    r1, g1, b1 = (int(c1[i:i + 2], 16) for i in (0, 2, 4))
+    r2, g2, b2 = (int(c2[i:i + 2], 16) for i in (0, 2, 4))
+    return f"#{int(r1 + (r2 - r1) * t):02x}{int(g1 + (g2 - g1) * t):02x}{int(b1 + (b2 - b1) * t):02x}"
+
+
+def gradient_color(stops, f):
+    """Sample a multi-stop gradient at 0.0..1.0."""
+    if not stops:
+        return "#ffffff"
+    if len(stops) == 1:
+        return stops[0]
+    f = max(0.0, min(1.0, f))
+    pos = f * (len(stops) - 1)
+    i = min(int(pos), len(stops) - 2)
+    return lerp_color(stops[i], stops[i + 1], pos - i)
+
+
+def ease_out_cubic(t):
+    return 1.0 - (1.0 - t) ** 3
+
+
+def ease_in_cubic(t):
+    return t ** 3
+
+
+def ease_in_out_cubic(t):
+    if t < 0.5:
+        return 4.0 * t ** 3
+    return 1.0 - ((-2.0 * t + 2.0) ** 3) / 2.0
+
+
+def star_points(cx, cy, outer, inner, rotation=0.0, points=5):
+    pts = []
+    for i in range(points * 2):
+        radius = outer if i % 2 == 0 else inner
+        angle = rotation + i * math.pi / points - math.pi / 2
+        pts.append((cx + math.cos(angle) * radius, cy + math.sin(angle) * radius))
+    return pts
+
+
+class RollForLuck:
+    def __init__(self, root):
+        self.root = root
+        self.state = self.load_state()
+
+        self.feed = deque(maxlen=60)
+        self.earn_window = deque()
+
+        # The hosted board talks to dreamlo over plain HTTP. Work happens on
+        # daemon threads and results are handed back through this queue, so a
+        # slow connection can never freeze the Tk event loop.
+        self._net_queue = queue.Queue()
+        self._public_entries = []
+        self._public_fetching = False
+        self._public_publishing = False
+        self._public_last_fetch = 0.0
+        self._public_last_update = 0.0
+        self._public_last_publish = 0.0
+        self._public_error = ""
+        self._public_publish_error = ""
+        self._public_deleting = set()
+        self._public_dirty = False
+        self._public_name_conflict = False
+        self._public_loaded = False
+        self._pending_public_delete = ""
+        self._public_last_meta = 0.0
+        self._lb_view = "world" if self.state.get("public_on", True) else "personal"
+
+        self._owner_unlocked = False
+        self._owner_password = ensure_owner_password()
+        self._owner_password_path = OWNER_PASSWORD_PATH
+        self._season_seen = season_index()
+
+        self._scene_active = False
+        self._scene_data = None
+        self._scene_job = None
+        self._color_job = None
+        self._particle_job = None
+        self._star_job = None
+        self._star_intro_job = None
+        self._fly_job = None
+        self._shake_job = None
+        self._name_job = None
+        self._particles = []
+        self._last_particle = 0.0
+        self._last_burst = 0.0
+        self._last_chime = 0.0
+        self._last_auto = 0.0
+        self._suppress_auto_until = 0.0
+        self._last_save = 0.0
+        self._dirty = False
+        if not self.state.get("public_owner"):
+            self.state["public_owner"] = new_public_owner()
+            self._dirty = True
+        self._has_result = False
+        self._chosen_tab = "roll"
+        self._result_labels = []
+        self._result_text_base = []
+        self._result_text_width = 420
+        self._result_text_height = 58
+        self._shake_amp = 0.0
+        self._shake_interval = 60
+        self._shake_phase = 0.0
+        self._fly_tier = 0
+        self._name_shake_amp = 4
+        self._name_shake_delay = 25
+        self._result_tier = 0
+        self._result_palette = ["#ffffff", "#8fe6ff", "#ff8fd8"]
+        self._result_accent = "#8fe6ff"
+        self._result_rainbow = False
+        self._anim_phase = 0.0
+        self._star_angle = 0.0
+        self._star_scale = 1.0
+        self._star_intro_result = None
+        self._star_boom_fired = False
+        self._fx_sparks = []
+        self._last_result = None
+        self._force_next = None
+        self._admin_win = None
+
+        self.root.title("🎲 Roll for Luck")
+        self.root.configure(bg=BG)
+        self.root.geometry("820x700")
+        self.root.minsize(760, 660)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.bind("<Return>", self._on_enter)
+        self.root.bind("<Control-Shift-A>", self.open_admin)
+
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "Vertical.TScrollbar",
+            background=PANEL2, troughcolor=BG, bordercolor=BG, arrowcolor=MUTED,
+        )
+
+        self._build_ui()
+        self._refresh_username_ui()
+        self._refresh_stats()
+        self._refresh_upgrade_cards()
+        self._refresh_index()
+        self._update_fast_button()
+        self._update_auto_button()
+        self._update_settings_buttons()
+        self._update_lp_badges()
+        self._check_season_rollover()
+        self._public_dirty = self._public_needs_publish()
+
+        self.root.after(120, self._draw_idle_scene)
+        self.root.after(250, self._tick)
+        self.root.after(150, self._auto_tick)
+        if self._public_available():
+            # Fetch early so duplicate names are caught before the first
+            # automatic publish of this session.
+            self.root.after(1500, lambda: self._request_public_board(force=True))
+
+    # ------------------------------------------------------------------ save
+    def load_state(self):
+        st = default_state()
+        try:
+            with open(SAVE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return st
+        if not isinstance(data, dict):
+            return st
+        for key in ("lp", "total_lp", "best"):
+            if key in data:
+                st[key] = _coerce_number(data[key])
+        for key in ("rolls", "rebirths"):
+            if key in data:
+                st[key] = _coerce_int(data[key])
+        if isinstance(data.get("fast"), bool):
+            st["fast"] = data["fast"]
+        for key in ("star_spin", "sound", "auto_on"):
+            if isinstance(data.get(key), bool):
+                st[key] = data[key]
+        if data.get("color_mode") in ("random", "tier", "rainbow"):
+            st["color_mode"] = data["color_mode"]
+        if isinstance(data.get("admin_used"), bool):
+            st["admin_used"] = data["admin_used"]
+        if isinstance(data.get("public_on"), bool):
+            st["public_on"] = data["public_on"]
+        if "public_best" in data:
+            st["public_best"] = _coerce_number(data["public_best"])
+        if isinstance(data.get("public_name"), str):
+            st["public_name"] = " ".join(data["public_name"].split())[:USERNAME_MAX + 16]
+        if isinstance(data.get("public_key"), str):
+            st["public_key"] = public_safe_key(data["public_key"])
+        if isinstance(data.get("public_owner"), str):
+            st["public_owner"] = "".join(
+                ch for ch in data["public_owner"] if ch.isalnum())[:12]
+        if "public_season" in data:
+            st["public_season"] = max(0, _coerce_int(data["public_season"]))
+        if "last_reset_epoch" in data:
+            st["last_reset_epoch"] = max(0, _coerce_int(data["last_reset_epoch"]))
+        name = data.get("username")
+        if isinstance(name, str):
+            name = public_safe_name(name)
+            if name:
+                st["username"] = name
+        if isinstance(data.get("upgrades"), dict):
+            for key in UPGRADES:
+                val = data["upgrades"].get(key)
+                if isinstance(val, (int, float, str)):
+                    st["upgrades"][key] = _coerce_int(val)
+            # migrate the old save format if needed
+            if not st["upgrades"]["autoroll"] and data["upgrades"].get("auto"):
+                st["upgrades"]["autoroll"] = 1
+            # a stale fast flag must not skip animations before Fast Roll is bought
+            if st["fast"] and st["upgrades"]["fastroll"] <= 0:
+                st["fast"] = False
+        if isinstance(data.get("index"), dict):
+            for tier in TIERS:
+                cell = data["index"].get(tier["name"])
+                if isinstance(cell, dict):
+                    st["index"][tier["name"]]["count"] = _coerce_int(cell.get("count", 0))
+                    st["index"][tier["name"]]["best"] = _coerce_number(cell.get("best", 0))
+        raw_board = data.get("leaderboard")
+        if isinstance(raw_board, list):
+            entries = []
+            for item in raw_board[:LEADERBOARD_SIZE * 3]:
+                if not isinstance(item, dict):
+                    continue
+                value = _coerce_number(item.get("val"))
+                if value <= 0:
+                    continue
+                tier = _coerce_int(item.get("tier"))
+                tier = max(0, min(tier, len(TIERS) - 1))
+                try:
+                    when = float(item.get("when", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    when = 0.0
+                entries.append({"val": value, "tier": tier,
+                                "crit": bool(item.get("crit")), "when": when})
+            entries.sort(key=lambda e: (e["val"], e["crit"]), reverse=True)
+            st["leaderboard"] = entries[:LEADERBOARD_SIZE]
+        return st
+
+    def save_state(self):
+        try:
+            with open(SAVE_PATH, "w", encoding="utf-8") as f:
+                json.dump(self.state, f, indent=2, default=_json_default)
+            self._dirty = False
+            self._last_save = time.time()
+        except OSError:
+            pass
+
+    # -------------------------------------------------------------------- ui
+    def _build_ui(self):
+        top = tk.Frame(self.root, bg=BG)
+        top.pack(fill="x", padx=16, pady=(12, 6))
+        tk.Label(top, text="🎲 ROLL FOR LUCK", font=("Segoe UI", 16, "bold"),
+                 bg=BG, fg=TEXT).pack(side="left")
+        self.user_badge = tk.Label(top, text="👤 Player",
+                                   font=("Segoe UI", 9, "bold"),
+                                   bg=BG, fg=MUTED)
+        self.user_badge.pack(side="left", padx=(12, 0), pady=(4, 0))
+        self.lp_badge = tk.Label(top, text="💎 0 LP", font=("Segoe UI", 12, "bold"),
+                                 bg=PANEL2, fg=ACCENT, padx=12, pady=4)
+        self.lp_badge.pack(side="right")
+        self.reset_btn = tk.Button(
+            top, text="⟲ RESET", font=("Segoe UI", 9, "bold"), bd=0,
+            padx=10, pady=4, bg=PANEL, fg="#ff9fb0", cursor="hand2",
+            activebackground="#3a2030", activeforeground="#ffffff",
+            command=self.reset_save,
+        )
+        self.reset_btn.pack(side="right", padx=(0, 8))
+
+        tabbar = tk.Frame(self.root, bg=BG)
+        tabbar.pack(fill="x", padx=16, pady=(6, 0))
+        self.tab_buttons = {}
+        for key, label in (("roll", "🎲 Roll"), ("upgrades", "🛒 Upgrades"),
+                           ("index", "📖 Index"), ("leaderboard", "🏆 Leaders"),
+                           ("settings", "⚙ Settings")):
+            btn = tk.Button(
+                tabbar, text=label, font=("Segoe UI", 11, "bold"), bd=0,
+                padx=18, pady=6, bg=PANEL, fg=MUTED, cursor="hand2",
+                activebackground=PANEL2, activeforeground=TEXT,
+                command=lambda k=key: self.show_tab(k),
+            )
+            btn.pack(side="left", padx=(0, 6))
+            self.tab_buttons[key] = btn
+
+        self.content = tk.Frame(self.root, bg=BG)
+        self.content.pack(fill="both", expand=True, padx=16, pady=(8, 14))
+        self.pages = {}
+        for key in ("roll", "upgrades", "index", "leaderboard", "settings"):
+            page = tk.Frame(self.content, bg=BG)
+            page.place(relx=0, rely=0, relwidth=1, relheight=1)
+            self.pages[key] = page
+        self._build_roll_page(self.pages["roll"])
+        self._build_upgrades_page(self.pages["upgrades"])
+        self._build_index_page(self.pages["index"])
+        self._build_leaderboard_page(self.pages["leaderboard"])
+        self._build_settings_page(self.pages["settings"])
+        self.show_tab("roll")
+
+    def show_tab(self, key):
+        self._chosen_tab = key
+        self.pages[key].tkraise()
+        for k, btn in self.tab_buttons.items():
+            btn.configure(bg=PANEL2 if k == key else PANEL,
+                          fg=TEXT if k == key else MUTED)
+        if key == "upgrades":
+            self._refresh_upgrade_cards()
+        elif key == "index":
+            self._refresh_index()
+        elif key == "leaderboard":
+            self._refresh_leaderboard()
+            self._request_public_board()
+        elif key == "settings":
+            self._update_settings_buttons()
+            self._refresh_username_ui()
+
+    # ------------------------------------------------------------- roll page
+    def _build_roll_page(self, page):
+        self.scene_frame = tk.Frame(page, bg=BG, highlightthickness=1,
+                                    highlightbackground=PANEL2)
+        self.scene_frame.pack(fill="both", expand=True, pady=(4, 8))
+
+        self.canvas = tk.Canvas(self.scene_frame, bg=BG, highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
+
+        self.result_overlay = tk.Frame(self.scene_frame, bg=BG)
+        self.star_canvas = tk.Canvas(self.result_overlay, width=220, height=220,
+                                     bg=BG, highlightthickness=0)
+        self.result_chars_frame = tk.Frame(self.result_overlay, bg=BG,
+                                           width=self._result_text_width,
+                                           height=self._result_text_height)
+        self.result_chars_frame.pack()
+        self.result_chars_frame.pack_propagate(False)
+        self.name_frame = tk.Frame(self.result_overlay, bg=BG, height=26, width=440)
+        self.name_frame.pack_propagate(False)
+        self.name_frame.pack(pady=(2, 0))
+        self.name_label = tk.Label(self.name_frame, text="", bg=BG, fg=MUTED,
+                                   font=("Segoe UI", 12, "bold"))
+        self.name_label.place(relx=0.5, rely=0.5, anchor="center")
+        self.tier_label = tk.Label(self.result_overlay, text="", font=("Segoe UI", 11, "bold"),
+                                   bg=BG, fg=MUTED)
+        self.tier_label.pack(pady=(6, 0))
+        self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
+        self.result_overlay.place_forget()
+
+        self.fx_canvas = tk.Canvas(self.scene_frame, bg=BG, highlightthickness=0)
+        self.fx_canvas.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self.fx_canvas.place_forget()
+
+        stats = tk.Frame(page, bg=BG)
+        stats.pack(fill="x", pady=(0, 8))
+        for col in range(6):
+            stats.grid_columnconfigure(col, weight=1, uniform="stat")
+        self.stat_labels = {}
+        stat_specs = (
+            ("rolls", "ROLLS"),
+            ("best", "BEST ROLL"),
+            ("lpsec", "LP / SEC"),
+            ("total_lp", "TOTAL LP"),
+            ("rebirths", "REBIRTHS"),
+            ("luck", "LUCK"),
+        )
+        for col, (key, label) in enumerate(stat_specs):
+            cell = tk.Frame(stats, bg=PANEL, padx=5, pady=6)
+            cell.grid(row=0, column=col, sticky="ew",
+                      padx=(0 if col == 0 else 5, 0))
+            tk.Label(cell, text=label, font=("Segoe UI", 7, "bold"),
+                     bg=PANEL, fg=MUTED).pack()
+            value = tk.Label(cell, text="—", font=("Segoe UI", 11, "bold"),
+                             bg=PANEL, fg=TEXT)
+            value.pack()
+            self.stat_labels[key] = value
+
+        feedrow = tk.Frame(page, bg=BG)
+        feedrow.pack(fill="x", pady=(0, 8))
+        tk.Label(feedrow, text="RECENT:", font=("Segoe UI", 9, "bold"),
+                 bg=BG, fg=MUTED).pack(side="left", anchor="n", pady=(2, 0))
+        self.feed_frame = tk.Frame(feedrow, bg=BG)
+        self.feed_frame.pack(side="left", anchor="n", padx=(8, 0))
+
+        controls = tk.Frame(page, bg=BG)
+        controls.pack(fill="x")
+        self.fast_btn = tk.Button(
+            controls, text="⚡ FAST: OFF", font=("Segoe UI", 9, "bold"), bd=0,
+            padx=10, pady=4, bg=PANEL, fg=MUTED, cursor="hand2",
+            command=self.toggle_fast,
+        )
+        self.fast_btn.pack(side="right", pady=(0, 6))
+        self.auto_btn = tk.Button(
+            controls, text="🔒 AUTO", font=("Segoe UI", 9, "bold"), bd=0,
+            padx=10, pady=4, bg=PANEL, fg=MUTED, cursor="hand2",
+            command=self.toggle_auto,
+        )
+        self.auto_btn.pack(side="right", padx=(0, 8), pady=(0, 6))
+
+        self.roll_btn = tk.Button(
+            page, text="🎲  ROLL", font=("Segoe UI", 20, "bold"), bd=0, pady=12,
+            bg="#2b3563", fg=TEXT, cursor="hand2",
+            activebackground="#39447c", activeforeground=TEXT,
+            command=self.do_roll,
+        )
+        self.roll_btn.pack(fill="x", side="bottom")
+
+    def _on_canvas_resize(self, event):
+        if not self._scene_active and not self._has_result:
+            self._draw_idle_scene()
+
+    # --------------------------------------------------------- upgrades page
+    def _build_upgrades_page(self, page):
+        header = tk.Frame(page, bg=BG)
+        header.pack(fill="x", pady=(4, 8))
+        tk.Label(header, text="Spend Luck Points on permanent upgrades.",
+                 font=("Segoe UI", 10), bg=BG, fg=MUTED).pack(side="left")
+        self.up_lp = tk.Label(header, text="💎 0 LP", font=("Segoe UI", 12, "bold"),
+                              bg=BG, fg=ACCENT)
+        self.up_lp.pack(side="right")
+
+        wrap = tk.Frame(page, bg=BG)
+        wrap.pack(fill="both", expand=True)
+        self.up_canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(wrap, orient="vertical", command=self.up_canvas.yview)
+        self.up_inner = tk.Frame(self.up_canvas, bg=BG)
+        self.up_inner_id = self.up_canvas.create_window((0, 0), window=self.up_inner, anchor="nw")
+        self.up_canvas.configure(yscrollcommand=scrollbar.set)
+        self.up_canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self.up_inner.bind(
+            "<Configure>",
+            lambda e: self.up_canvas.configure(scrollregion=self.up_canvas.bbox("all")),
+        )
+        self.up_canvas.bind(
+            "<Configure>",
+            lambda e: self.up_canvas.itemconfigure(self.up_inner_id, width=e.width),
+        )
+        self.up_canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+
+        self.up_buttons = {}
+        for key in UPGRADE_ORDER:
+            spec = UPGRADES[key]
+            card = tk.Frame(self.up_inner, bg=PANEL, padx=12, pady=10)
+            card.pack(fill="x", pady=(0, 8))
+            left = tk.Frame(card, bg=PANEL)
+            left.pack(side="left", fill="x", expand=True)
+            tk.Label(left, text=spec["name"], font=("Segoe UI", 12, "bold"),
+                     bg=PANEL, fg=TEXT, anchor="w").pack(fill="x")
+            tk.Label(left, text=spec["desc"], font=("Segoe UI", 9),
+                     bg=PANEL, fg=MUTED, anchor="w", justify="left").pack(fill="x")
+            info = tk.Label(left, text="", font=("Segoe UI", 9, "bold"),
+                            bg=PANEL, fg=ACCENT, anchor="w")
+            info.pack(fill="x", pady=(2, 0))
+            btn = tk.Button(card, text="", font=("Segoe UI", 10, "bold"), bd=0,
+                            padx=10, pady=8, cursor="hand2", bg="#33427a", fg=TEXT,
+                            command=lambda k=key: self.buy_upgrade(k))
+            btn.pack(side="right", padx=(10, 0))
+            self.up_buttons[key] = {"btn": btn, "info": info}
+
+        rcard = tk.Frame(self.up_inner, bg="#2a1f38", padx=12, pady=10)
+        rcard.pack(fill="x", pady=(4, 12))
+        rleft = tk.Frame(rcard, bg="#2a1f38")
+        rleft.pack(side="left", fill="x", expand=True)
+        tk.Label(rleft, text="🔄 Rebirth", font=("Segoe UI", 12, "bold"),
+                 bg="#2a1f38", fg="#ffb3f0", anchor="w").pack(fill="x")
+        tk.Label(rleft, text="Reset this life for +50% permanent luck. Keeps your Index and best roll.",
+                 font=("Segoe UI", 9), bg="#2a1f38", fg=MUTED,
+                 anchor="w", justify="left").pack(fill="x")
+        self.rebirth_info = tk.Label(rleft, text="", font=("Segoe UI", 9, "bold"),
+                                     bg="#2a1f38", fg="#ffb3f0", anchor="w")
+        self.rebirth_info.pack(fill="x", pady=(2, 0))
+        bulk = tk.Frame(rleft, bg="#2a1f38")
+        bulk.pack(fill="x", pady=(5, 0))
+        tk.Label(bulk, text="Bulk:", font=("Segoe UI", 9, "bold"),
+                 bg="#2a1f38", fg=MUTED).pack(side="left", padx=(0, 4))
+        self.rebirth_bulk_entry = tk.Entry(
+            bulk, font=("Segoe UI", 9), bg=PANEL2, fg=TEXT,
+            insertbackground=TEXT, width=6, bd=0, relief="flat")
+        self.rebirth_bulk_entry.pack(side="left", ipady=4, padx=(0, 5))
+        self.rebirth_bulk_entry.insert(0, "5")
+        self.rebirth_bulk_btn = tk.Button(
+            bulk, text="REBIRTH ×N", font=("Segoe UI", 9, "bold"), bd=0,
+            padx=8, pady=4, bg="#4a3068", fg=TEXT, cursor="hand2",
+            command=self.do_rebirth_bulk)
+        self.rebirth_bulk_btn.pack(side="left", padx=(0, 5))
+        self.rebirth_max_btn = tk.Button(
+            bulk, text="MAX", font=("Segoe UI", 9, "bold"), bd=0,
+            padx=8, pady=4, bg="#4a3068", fg=TEXT, cursor="hand2",
+            command=lambda: self.do_rebirth_bulk(maximum=True))
+        self.rebirth_max_btn.pack(side="left")
+        self.rebirth_btn = tk.Button(
+            rcard, text="REBIRTH", font=("Segoe UI", 10, "bold"), bd=0,
+            padx=12, pady=8, bg="#5a3d78", fg=TEXT, cursor="hand2",
+            command=self.do_rebirth,
+        )
+        self.rebirth_btn.pack(side="right", padx=(10, 0))
+
+    def _on_mousewheel(self, event):
+        try:
+            if event.widget.winfo_toplevel() is not self.root:
+                return
+            self.up_canvas.yview_scroll(int(-event.delta / 120), "units")
+        except tk.TclError:
+            pass
+
+    # ------------------------------------------------------------ index page
+    def _build_index_page(self, page):
+        header = tk.Frame(page, bg=BG)
+        header.pack(fill="x", pady=(4, 8))
+        self.index_head = tk.Label(header, text="📖 Discovered 0/10",
+                                   font=("Segoe UI", 12, "bold"), bg=BG, fg=TEXT)
+        self.index_head.pack(side="left")
+
+        body = tk.Frame(page, bg=BG)
+        body.pack(fill="both", expand=True)
+        for col in range(2):
+            body.grid_columnconfigure(col, weight=1, uniform="ix")
+        for row in range(5):
+            body.grid_rowconfigure(row, weight=1, uniform="ix")
+
+        self.index_cells = {}
+        for i, tier in enumerate(TIERS):
+            cell = tk.Frame(body, bg=PANEL, padx=10, pady=8,
+                            highlightthickness=1, highlightbackground=PANEL2)
+            cell.grid(row=i // 2, column=i % 2, sticky="nsew",
+                      padx=(0 if i % 2 == 0 else 6, 6 if i % 2 == 0 else 0), pady=3)
+            name = tk.Label(cell, text=tier["name"], font=("Segoe UI", 11, "bold"),
+                            bg=PANEL, fg=MUTED, anchor="w")
+            name.pack(fill="x")
+            odds = tk.Label(cell, text="", font=("Segoe UI", 9),
+                            bg=PANEL, fg=MUTED, anchor="w")
+            odds.pack(fill="x")
+            info = tk.Label(cell, text="", font=("Segoe UI", 9, "bold"),
+                            bg=PANEL, fg=MUTED, anchor="w")
+            info.pack(fill="x")
+            self.index_cells[tier["name"]] = {"frame": cell, "name": name, "odds": odds, "info": info}
+
+    # ------------------------------------------------------ leaderboard page
+    def _build_leaderboard_page(self, page):
+        header = tk.Frame(page, bg=BG)
+        header.pack(fill="x", pady=(4, 2))
+        tk.Label(header, text="🏆 LEADERBOARD", font=("Segoe UI", 14, "bold"),
+                 bg=BG, fg=TEXT, anchor="w").pack(side="left")
+        self.lb_user = tk.Label(header, text="Playing as Player",
+                                font=("Segoe UI", 10, "bold"),
+                                bg=BG, fg=ACCENT, anchor="e")
+        self.lb_user.pack(side="right")
+        self.lb_subtitle = tk.Label(
+            page, text="Live world top 10. Your best roll is published automatically.",
+            font=("Segoe UI", 9), bg=BG, fg=MUTED, anchor="w")
+        self.lb_subtitle.pack(fill="x", pady=(0, 2))
+        self.lb_season = tk.Label(
+            page, text=season_banner(), font=("Segoe UI", 9, "bold"),
+            bg=BG, fg="#8fe6ff", anchor="w")
+        self.lb_season.pack(fill="x", pady=(0, 4))
+
+        controls = tk.Frame(page, bg=BG)
+        controls.pack(fill="x", pady=(0, 4))
+        viewbar = tk.Frame(controls, bg=BG)
+        viewbar.pack(side="left")
+        self.lb_view_buttons = {}
+        for mode, label in (("world", "🌍 WORLD"), ("personal", "👤 MY ROLLS")):
+            btn = tk.Button(
+                viewbar, text=label, font=("Segoe UI", 9, "bold"), bd=0,
+                padx=10, pady=4, bg=PANEL, fg=MUTED, cursor="hand2",
+                activebackground=PANEL2, activeforeground=TEXT,
+                command=lambda m=mode: self.set_lb_view(m),
+            )
+            btn.pack(side="left", padx=(0, 5))
+            self.lb_view_buttons[mode] = btn
+        self.lb_status = tk.Label(controls, text="", font=("Segoe UI", 9),
+                                  bg=BG, fg=MUTED, anchor="w")
+        self.lb_status.pack(side="left", padx=(10, 0))
+        self.lb_open_btn = tk.Button(
+            controls, text="OPEN ONLINE ↗", font=("Segoe UI", 8, "bold"),
+            bd=0, padx=9, pady=4, bg=PANEL, fg="#9dffc4", cursor="hand2",
+            activebackground=PANEL2, activeforeground=TEXT,
+            command=self.open_public_board)
+        self.lb_open_btn.pack(side="right")
+        self.lb_refresh_btn = tk.Button(
+            controls, text="⟳", font=("Segoe UI", 10, "bold"), bd=0,
+            padx=8, pady=3, bg=PANEL, fg=TEXT, cursor="hand2",
+            activebackground=PANEL2, activeforeground=TEXT,
+            command=self._lb_refresh_clicked)
+        self.lb_refresh_btn.pack(side="right", padx=(0, 5))
+
+        self.lb_notice = tk.Frame(page, bg="#2a1620", padx=14, pady=12)
+        tk.Label(self.lb_notice, text="🚫 LEADERBOARD LOCKED",
+                 font=("Segoe UI", 12, "bold"), bg="#2a1620",
+                 fg="#ff8e9e", anchor="w").pack(fill="x")
+        self.lb_notice_text = tk.Label(
+            self.lb_notice,
+            text=("The admin panel was used on this save. New rolls are not "
+                  "ranked or shared to the public board.\nReset the save to "
+                  "compete and publish again."),
+            font=("Segoe UI", 9), bg="#2a1620", fg=MUTED,
+            anchor="w", justify="left", wraplength=700)
+        self.lb_notice_text.pack(fill="x", pady=(4, 0))
+
+        self.lb_board = tk.Frame(page, bg=PANEL, padx=10, pady=8)
+        self.lb_board.pack(fill="both", expand=True)
+        for col, weight in enumerate((0, 4, 2, 2)):
+            self.lb_board.grid_columnconfigure(col, weight=weight,
+                                               uniform="lb" if col else "")
+        headers = ("#", "ROLL", "TIER", "PLAYER")
+        for col, text in enumerate(headers):
+            tk.Label(self.lb_board, text=text, font=("Segoe UI", 8, "bold"),
+                     bg=PANEL, fg=DIM, anchor="w").grid(
+                row=0, column=col, sticky="ew", padx=(0, 8), pady=(0, 6))
+
+        self.lb_rows = []
+        for i in range(LEADERBOARD_SIZE):
+            row = tk.Frame(self.lb_board, bg=PANEL)
+            row.grid(row=i + 1, column=0, columnspan=4, sticky="ew")
+            for col in range(4):
+                row.grid_columnconfigure(col, weight=(0, 4, 2, 2)[col],
+                                         uniform="lb" if col else "")
+            rank = tk.Label(row, text="", font=("Segoe UI", 10, "bold"),
+                            bg=PANEL, fg=MUTED, width=3, anchor="w")
+            rank.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=4)
+            value = tk.Label(row, text="", font=("Segoe UI", 10, "bold"),
+                             bg=PANEL, fg=TEXT, anchor="w")
+            value.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=4)
+            tier = tk.Label(row, text="", font=("Segoe UI", 9, "bold"),
+                            bg=PANEL, fg=MUTED, anchor="w")
+            tier.grid(row=0, column=2, sticky="ew", padx=(0, 8), pady=4)
+            player = tk.Label(row, text="", font=("Segoe UI", 9),
+                              bg=PANEL, fg=MUTED, anchor="w")
+            player.grid(row=0, column=3, sticky="ew", pady=4)
+            self.lb_rows.append({"frame": row, "rank": rank, "value": value,
+                                 "tier": tier, "player": player})
+
+        self.lb_empty = tk.Label(
+            page, text="No ranked rolls yet — hit ROLL to start your board.",
+            font=("Segoe UI", 9, "bold"), bg=BG, fg=DIM, anchor="w")
+        self._refresh_leaderboard()
+
+    def set_lb_view(self, mode):
+        if mode not in ("world", "personal"):
+            return
+        self._lb_view = mode
+        self._refresh_leaderboard()
+        if mode == "world":
+            self._request_public_board()
+
+    def _lb_refresh_clicked(self):
+        if self._lb_view == "world":
+            self._request_public_board(force=True)
+        else:
+            self._refresh_leaderboard()
+
+    def _refresh_lb_view_buttons(self):
+        if not hasattr(self, "lb_view_buttons"):
+            return
+        for mode, btn in self.lb_view_buttons.items():
+            active = mode == self._lb_view
+            btn.configure(bg="#33427a" if active else PANEL,
+                          fg=TEXT if active else MUTED)
+
+    def _unique_board_entries(self, entries):
+        """One row per visible name: the oldest entry keeps the name."""
+        chosen = {}
+        for entry in entries:
+            name_key = str(entry.get("name", "")).casefold()
+            previous = chosen.get(name_key)
+            order = (float(entry.get("when") or 0), str(entry.get("key") or ""))
+            if previous is None:
+                chosen[name_key] = entry
+                continue
+            old_order = (float(previous.get("when") or 0),
+                         str(previous.get("key") or ""))
+            if order < old_order:
+                chosen[name_key] = entry
+        return sorted(
+            chosen.values(),
+            key=lambda e: (e.get("score", 0), e.get("crit", False)),
+            reverse=True)
+
+    def _refresh_leaderboard(self):
+        if not hasattr(self, "lb_rows"):
+            return
+        if hasattr(self, "lb_season"):
+            self.lb_season.configure(text=season_banner())
+        if bool(self.state.get("admin_used")):
+            self.lb_board.pack_forget()
+            self.lb_empty.pack_forget()
+            self.lb_notice.pack(fill="x")
+            self.lb_status.configure(
+                text="Admin-cheated save · scores are never published",
+                fg="#ff8e9e")
+            self.lb_user.configure(text="Leaderboard locked", fg="#ff8e9e")
+            self.lb_refresh_btn.configure(state="disabled", fg=DIM)
+            return
+
+        self.lb_notice.pack_forget()
+        name = self.state.get("username", "Player")
+        public_on = bool(self.state.get("public_on", True))
+        self.lb_user.configure(text=f"Playing as {name}", fg=ACCENT)
+        self._refresh_lb_view_buttons()
+
+        if self._lb_view == "world":
+            self.lb_subtitle.configure(
+                text="Live world top 10. Resets every 5 weeks; your best roll is published automatically.")
+            entries = self._unique_board_entries(self._current_season_entries())
+            if not public_on:
+                status = "Public sharing is OFF — enable it in Settings."
+                status_color = DIM
+                empty = "The public leaderboard is turned off for this save."
+            elif self._public_name_conflict:
+                status = "⚠ That name is already taken — choose a unique name in Settings."
+                status_color = "#ff9fb0"
+                empty = "Your name is already on the board. Pick a different one."
+            elif self._public_fetching and not entries:
+                status = "☁ Syncing the world board…"
+                status_color = MUTED
+                empty = "Loading world scores…"
+            elif self._public_publishing:
+                status = "☁ Publishing your best roll…"
+                status_color = MUTED
+                empty = "Publishing your best roll…"
+            elif self._public_publish_error:
+                status = "⚠ Publish failed — retrying automatically."
+                status_color = "#ff9fb0"
+                empty = "Your score could not be published yet."
+            elif self._public_error:
+                status = "⚠ World board offline — showing last known scores."
+                status_color = "#ff9fb0"
+                empty = "Could not reach the world board. Check your connection."
+            elif not self._public_last_update:
+                status = "🌍 World board ready."
+                status_color = MUTED
+                empty = "No world scores loaded yet."
+            else:
+                age = max(0, int(time.time() - self._public_last_update))
+                status = (f"🌍 LIVE WORLD BOARD · {len(entries)} ranked · "
+                          f"updated {age}s ago")
+                status_color = "#9dffc4" if entries else MUTED
+                empty = ("The world board is empty — publish the first score "
+                         "with your next best roll!")
+            self.lb_refresh_btn.configure(
+                state="normal" if public_on else "disabled",
+                fg=TEXT if public_on else DIM)
+        else:
+            self.lb_subtitle.configure(
+                text="Your top 10 personal rolls. Only non-admin rolls count.")
+            entries = list(self.state.get("leaderboard", []))
+            status = (f"PRIVATE TO THIS SAVE · {len(entries)}/{LEADERBOARD_SIZE} "
+                      "slots used")
+            status_color = MUTED
+            empty = "No ranked rolls yet — hit ROLL to start your board."
+            self.lb_refresh_btn.configure(state="disabled", fg=DIM)
+
+        self.lb_status.configure(text=status, fg=status_color)
+        self.lb_board.pack(fill="both", expand=True)
+        self._render_lb_rows(entries, world=(self._lb_view == "world"))
+        if entries:
+            self.lb_empty.pack_forget()
+        else:
+            self.lb_empty.configure(text=empty)
+            self.lb_empty.pack(fill="x", pady=(6, 0))
+
+    def _render_lb_rows(self, entries, world):
+        for i, widgets in enumerate(self.lb_rows):
+            if i < len(entries):
+                entry = entries[i]
+                if world:
+                    player_name = entry.get("name", "Player")
+                    tier_index = entry.get("tier", 0)
+                    crit = bool(entry.get("crit"))
+                    display = entry.get("display", "—")
+                    if not display.startswith("1 in "):
+                        display = "1 in " + display
+                    is_you = self._public_entry_is_mine(entry)
+                else:
+                    player_name = self.state.get("username", "Player")
+                    tier_index = entry.get("tier", 0)
+                    crit = bool(entry.get("crit"))
+                    display = "1 in " + fmt_number(entry.get("val", 0))
+                    is_you = False
+                if 0 <= tier_index < len(TIERS):
+                    tier = TIERS[tier_index]
+                    color = self._display_color(tier)
+                    tier_name = tier["name"]
+                else:
+                    color = MUTED
+                    tier_name = "—"
+                rank = ("🥇" if i == 0 else "🥈" if i == 1
+                        else "🥉" if i == 2 else f"#{i + 1}")
+                row_bg = "#23345a" if (world and is_you) else PANEL
+                widgets["rank"].configure(text=rank, fg=color, bg=row_bg)
+                widgets["value"].configure(
+                    text=display[:42] + ("  ✦" if crit else ""),
+                    fg=color, bg=row_bg)
+                widgets["tier"].configure(text=tier_name, fg=color, bg=row_bg)
+                widgets["player"].configure(
+                    text=(player_name + "  (you)") if is_you else player_name,
+                    fg=ACCENT if is_you else TEXT, bg=row_bg)
+                widgets["frame"].configure(bg=row_bg)
+            else:
+                widgets["rank"].configure(text=f"#{i + 1}", fg=DIM, bg=PANEL)
+                widgets["value"].configure(text="—", fg=DIM, bg=PANEL)
+                widgets["tier"].configure(text="—", fg=DIM, bg=PANEL)
+                widgets["player"].configure(text="", fg=DIM, bg=PANEL)
+                widgets["frame"].configure(bg=PANEL)
+
+    def open_public_board(self):
+        try:
+            webbrowser.open(PUBLIC_BOARD_PAGE)
+        except Exception:
+            pass
+
+    # ----------------------------------------------------- public board sync
+    def _public_available(self):
+        return (PUBLIC_BOARD_ENABLED
+                and bool(self.state.get("public_on", True))
+                and not bool(self.state.get("admin_used")))
+
+    def _public_mark_dirty(self):
+        if self._public_available():
+            self._public_dirty = True
+
+    def _public_entry_is_mine(self, entry):
+        owner = str(entry.get("owner", "") or "")
+        mine = str(self.state.get("public_owner", "") or "")
+        if owner and mine:
+            return owner == mine
+        key = str(entry.get("key", "") or "")
+        if not key:
+            return False
+        if key == str(self.state.get("public_name", "")):
+            return True
+        if key == str(self._pending_public_delete or ""):
+            return True
+        return bool(mine) and key.endswith("~" + mine[:8])
+
+    def _current_season_entries(self):
+        """The part of the cached board that belongs to the active season."""
+        index = season_index()
+        _idx, start, end = season_bounds()
+        result = []
+        for entry in self._public_entries:
+            season = entry.get("season")
+            if season is not None:
+                if season == index:
+                    result.append(entry)
+                continue
+            # RFL1 entries have no season tag. Keep ones that were made inside
+            # the current 5-week window, plus our own legacy entry.
+            try:
+                when = float(entry.get("when", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                when = 0.0
+            if when and start <= when < end:
+                result.append(entry)
+            elif str(entry.get("key") or "") == str(self.state.get("public_name") or ""):
+                result.append(entry)
+        result.sort(key=lambda e: (e.get("score", 0), e.get("crit", False)),
+                    reverse=True)
+        return result
+
+    def _public_name_is_taken(self, name=None):
+        """True when another save owns the visible name this season.
+
+        The earliest entry wins ties so two clients that race to publish the
+        same name deterministically agree on who has to rename.
+        """
+        target = public_safe_name(name or self.state.get("username", "Player"))
+        target = target.casefold()
+        candidates = [e for e in self._current_season_entries()
+                      if str(e.get("name", "")).casefold() == target]
+        if not candidates:
+            return False
+
+        def order(entry):
+            try:
+                when = float(entry.get("when", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                when = 0.0
+            return (when, str(entry.get("key") or ""))
+
+        first = min(candidates, key=order)
+        return not self._public_entry_is_mine(first)
+
+    def _resolve_public_name_conflict(self):
+        """Relinquish our entry if an older duplicate owns the name."""
+        name = public_safe_name(self.state.get("username", "Player"))
+        candidates = [e for e in self._current_season_entries()
+                      if str(e.get("name", "")).casefold() == name.casefold()]
+        if len(candidates) < 2:
+            return False
+
+        def order(entry):
+            try:
+                when = float(entry.get("when", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                when = 0.0
+            return (when, str(entry.get("key") or ""))
+
+        candidates.sort(key=order)
+        mine = next((e for e in candidates if self._public_entry_is_mine(e)), None)
+        if mine is None or candidates[0] is mine:
+            return False
+        old_key = str(mine.get("key") or "")
+        if old_key:
+            self._pending_public_delete = old_key
+            self._public_delete_async(old_key)
+        self.state["public_best"] = 0
+        self.state["public_name"] = ""
+        self.state["public_key"] = ""
+        self._public_name_conflict = True
+        self._public_publish_error = ("That name was already claimed by another "
+                                      "player. Choose a different name.")
+        self._dirty = True
+        return True
+
+    def _check_season_rollover(self, now=None):
+        """Start a fresh world-board season when the 5-week window flips."""
+        current = season_index(now)
+        saved = max(0, _coerce_int(self.state.get("public_season", current)))
+        if saved == current:
+            return False
+        if saved > current:
+            # A clock rollback should not wipe the current season.
+            self.state["public_season"] = current
+            self._dirty = True
+            return False
+        old_key = str(self.state.get("public_name") or "")
+        if old_key:
+            self._public_delete_async(old_key)
+        self.state["public_season"] = current
+        self.state["public_best"] = 0
+        self.state["public_name"] = ""
+        self.state["public_key"] = ""
+        self._public_entries = []
+        self._public_name_conflict = False
+        self._public_loaded = False
+        self._public_dirty = self._public_available()
+        self._public_last_fetch = 0.0
+        self._dirty = True
+        if self._chosen_tab == "leaderboard":
+            self._refresh_leaderboard()
+        return True
+
+    def _request_public_board(self, force=False):
+        if not self._public_available() or self._public_fetching:
+            return
+        now = time.time()
+        if not force and now - self._public_last_fetch < 8:
+            return
+        self._public_fetching = True
+        self._public_last_fetch = now
+        self._public_error = ""
+        if self._chosen_tab == "leaderboard":
+            self._refresh_leaderboard()
+        threading.Thread(target=self._public_fetch_worker, daemon=True).start()
+
+    def _public_fetch_worker(self):
+        try:
+            req = urllib.request.Request(
+                PUBLIC_BOARD_READ, headers={"User-Agent": "RollForLuck/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as response:
+                payload = json.loads(response.read(500_000).decode("utf-8"))
+            entries = parse_public_board(payload)
+            self._net_queue.put(("public_board", entries, ""))
+        except Exception as exc:
+            self._net_queue.put(("public_board", None, str(exc)[:120]))
+
+    def _public_publish_worker(self, name, value, score, text):
+        try:
+            url = (f"{PUBLIC_BOARD_WRITE}/add/{urllib.parse.quote(name, safe='')}"
+                   f"/{score}/0/{urllib.parse.quote(text, safe='')}")
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "RollForLuck/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                body = response.read(200).decode("utf-8", "replace").strip()
+            if not body.upper().startswith("OK"):
+                raise RuntimeError(body[:120] or "the service rejected the score")
+            self._net_queue.put(("public_publish", True, name, value, text, ""))
+        except Exception as exc:
+            self._net_queue.put(("public_publish", False, name, value, text,
+                                 str(exc)[:120]))
+
+    def _public_delete_worker(self, name):
+        try:
+            url = f"{PUBLIC_BOARD_WRITE}/delete/{urllib.parse.quote(name, safe='')}"
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "RollForLuck/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                response.read(200)
+            self._net_queue.put(("public_delete", name, ""))
+        except Exception as exc:
+            self._net_queue.put(("public_delete", name, str(exc)[:120]))
+
+    def _public_delete_async(self, key):
+        if not PUBLIC_BOARD_ENABLED or not key:
+            return
+        safe = public_safe_key(key)
+        self._pending_public_delete = safe
+        self._public_remove_local(safe)
+        threading.Thread(target=self._public_delete_worker, args=(safe,),
+                         daemon=True).start()
+
+    def _public_remove_local(self, key):
+        before = len(self._public_entries)
+        wanted = str(key or "").casefold()
+        self._public_entries = [
+            e for e in self._public_entries
+            if str(e.get("key", "")).casefold() != wanted
+            and str(e.get("name", "")).casefold() != wanted]
+        if len(self._public_entries) != before and self._chosen_tab == "leaderboard":
+            self._refresh_leaderboard()
+
+    def _public_merge_entry(self, name, value, tier, crit, key="", season=None,
+                            owner="", when=None):
+        season = season_index() if season is None else max(0, int(season))
+        owner = owner or str(self.state.get("public_owner") or "")
+        key = key or public_entry_key(name, owner)
+        score = public_board_score(value, season)
+        entry = {
+            "key": key,
+            "name": name,
+            "score": score,
+            "season": season,
+            "owner": owner,
+            "tier": tier,
+            "crit": bool(crit),
+            "display": "1 in " + fmt_number(value),
+            "when": float(when or time.time()),
+        }
+        self._public_entries = [
+            e for e in self._public_entries
+            if str(e.get("key", "")).casefold() != key.casefold()
+            and not (str(e.get("name", "")).casefold() == name.casefold()
+                     and owner and str(e.get("owner", "")) == owner)]
+        self._public_entries.append(entry)
+        self._public_entries.sort(
+            key=lambda e: (e.get("score", 0), e.get("crit", False)),
+            reverse=True)
+        self._public_entries = self._public_entries[:100]
+        self._public_last_update = time.time()
+        if self._chosen_tab == "leaderboard":
+            self._refresh_leaderboard()
+
+    def _public_needs_publish(self):
+        if not self._public_available() or not self._public_loaded:
+            return False
+        best = _coerce_number(self.state.get("best", 0))
+        if best <= 0:
+            return False
+        owner = str(self.state.get("public_owner") or "")
+        if not owner:
+            return False
+        name = public_safe_name(self.state.get("username", "Player"))
+        if self._public_name_is_taken(name):
+            return False
+        published = _coerce_number(self.state.get("public_best", 0))
+        key = public_entry_key(name, owner)
+        season = season_index()
+        return (best > published
+                or key != str(self.state.get("public_name") or "")
+                or max(0, _coerce_int(self.state.get("public_season", season)))
+                != season)
+
+    def _public_publish(self):
+        if not self._public_available() or self._public_publishing:
+            return
+        if not self._public_loaded:
+            return
+        best = _coerce_number(self.state.get("best", 0))
+        if best <= 0:
+            return
+        name = public_safe_name(self.state.get("username", "Player"))
+        if self._public_name_is_taken(name):
+            self._public_name_conflict = True
+            self._public_publish_error = "That player name is already taken."
+            self._public_dirty = False
+            if self._chosen_tab == "leaderboard":
+                self._refresh_leaderboard()
+            return
+        owner = str(self.state.get("public_owner") or "")
+        season = season_index()
+        key = public_entry_key(name, owner)
+        if not key:
+            return
+        board = self.state.get("leaderboard", [])
+        best_entry = next((e for e in board if e.get("val") == best), None)
+        tier = best_entry["tier"] if best_entry else self.tier_index(best)
+        crit = bool(best_entry.get("crit")) if best_entry else False
+        text = encode_public_score(best, tier, crit, owner=owner, season=season)
+        self._public_publishing = True
+        self._public_publish_error = ""
+        self._public_dirty = False
+        self._public_last_publish = time.time()
+        if self._chosen_tab == "leaderboard" and self._lb_view == "world":
+            self._refresh_leaderboard()
+        threading.Thread(
+            target=self._public_publish_worker,
+            args=(key, best, public_board_score(best, season), text),
+            daemon=True).start()
+
+    def _public_tick(self, now):
+        self._check_season_rollover(now)
+        if self._public_needs_publish():
+            self._public_dirty = True
+        if (self._public_dirty and self._public_available()
+                and not self._public_publishing
+                and not self._public_name_conflict
+                and now - self._public_last_publish >= PUBLIC_PUBLISH_SECONDS):
+            self._public_publish()
+        if (self._public_available() and not self._public_fetching
+                and (not self._public_loaded
+                     or (self._chosen_tab == "leaderboard"
+                         and self._lb_view == "world"))
+                and now - self._public_last_fetch >= PUBLIC_REFRESH_SECONDS):
+            self._request_public_board()
+
+    def _drain_net_queue(self):
+        for _ in range(20):
+            try:
+                message = self._net_queue.get_nowait()
+            except queue.Empty:
+                break
+            kind = message[0]
+            if kind == "public_board":
+                self._public_fetching = False
+                entries, error = message[1], message[2]
+                if error:
+                    self._public_error = " ".join(error.split())
+                else:
+                    self._public_entries = entries or []
+                    self._public_loaded = True
+                    self._public_error = ""
+                    self._public_last_update = time.time()
+                    self._public_name_conflict = self._public_name_is_taken()
+                    if self._public_name_conflict:
+                        # Another save owns the name. Give up our duplicate
+                        # entry if we have one and ask for a fresh name.
+                        self._public_dirty = False
+                        self._resolve_public_name_conflict()
+                if self._chosen_tab == "leaderboard":
+                    self._refresh_leaderboard()
+            elif kind == "public_publish":
+                _, ok, key, value, text, error = message
+                self._public_publishing = False
+                current = public_safe_name(self.state.get("username", "Player"))
+                owner = str(self.state.get("public_owner", "") or "")
+                expected_key = public_entry_key(current, owner)
+                best = _coerce_number(self.state.get("best", 0))
+                still_mine = (key == expected_key
+                              and best > 0
+                              and not self.state.get("admin_used")
+                              and self.state.get("public_on", True))
+                if ok and still_mine:
+                    previous_key = str(self.state.get("public_name", "") or "")
+                    published = _coerce_number(self.state.get("public_best", 0))
+                    if value > published:
+                        self.state["public_best"] = value
+                    tier = self.tier_index(value)
+                    crit = False
+                    season = season_index()
+                    try:
+                        decoded = decode_public_score(text)
+                        if decoded is not None:
+                            tier = decoded["tier"]
+                            crit = decoded["crit"]
+                            if decoded["season"] is not None:
+                                season = decoded["season"]
+                    except (IndexError, TypeError, ValueError):
+                        pass
+                    self.state["public_name"] = key
+                    self.state["public_key"] = key
+                    self.state["public_season"] = season
+                    self._public_name_conflict = False
+                    self._dirty = True
+                    self._public_merge_entry(
+                        current, value, tier, crit, key=key, season=season,
+                        owner=owner, when=time.time())
+                    self._public_last_update = time.time()
+                    self._public_publish_error = ""
+                    self._public_last_fetch = 0.0
+                    if previous_key and previous_key != key:
+                        self._public_delete_async(previous_key)
+                    self.root.after(1200, self._request_public_board)
+                elif ok:
+                    # The name, public setting or save changed while this
+                    # upload was in flight. Delete the stale entry instead of
+                    # resurrecting a score the player already reset/renamed.
+                    self._public_delete_async(key)
+                    self._public_publish_error = ""
+                    self._public_last_fetch = 0.0
+                    self.root.after(1200, self._request_public_board)
+                else:
+                    self._public_dirty = True
+                    self._public_publish_error = " ".join(str(error).split())
+                    if self._chosen_tab == "leaderboard":
+                        self._refresh_leaderboard()
+            elif kind == "public_delete":
+                _, key, error = message
+                if not error:
+                    self._public_remove_local(key)
+                    if str(key) == str(self._pending_public_delete or ""):
+                        self._pending_public_delete = ""
+
+    def _refresh_username_ui(self):
+        name = self.state.get("username", "Player")
+        if hasattr(self, "user_badge"):
+            self.user_badge.configure(text=f"👤 {name}")
+        if hasattr(self, "username_entry"):
+            try:
+                if self.root.focus_get() is not self.username_entry:
+                    current = self.username_entry.get()
+                    if current != name:
+                        self.username_entry.delete(0, "end")
+                        self.username_entry.insert(0, name)
+            except tk.TclError:
+                pass
+
+    def save_username(self):
+        try:
+            raw = self.username_entry.get()
+        except tk.TclError:
+            return
+        name = public_safe_name(raw)
+        old_name = self.state.get("username", "Player")
+        if name != old_name:
+            if self._public_name_is_taken(name):
+                messagebox.showerror(
+                    "Name already taken",
+                    f"“{name}” is already on the world leaderboard.\n\n"
+                    "Choose a unique player name.",
+                    parent=self.root,
+                )
+                self._refresh_username_ui()
+                return
+            published_key = (self.state.get("public_key")
+                             or self.state.get("public_name") or "")
+            if published_key:
+                self._public_delete_async(published_key)
+            self.state["public_best"] = 0
+            self.state["public_name"] = ""
+            self.state["public_key"] = ""
+            self._public_name_conflict = False
+        self.state["username"] = name
+        self._dirty = True
+        self._public_mark_dirty()
+        self._refresh_username_ui()
+        self._refresh_leaderboard()
+        self.save_state()
+        if name != old_name and self._public_available():
+            self.root.after(900, lambda: self._request_public_board(force=True))
+
+    # --------------------------------------------------------- settings page
+    def _build_settings_page(self, page):
+        tk.Label(page, text="Settings", font=("Segoe UI", 14, "bold"),
+                 bg=BG, fg=TEXT, anchor="w").pack(fill="x", pady=(4, 10))
+
+        def make_row(title, desc):
+            card = tk.Frame(page, bg=PANEL, padx=12, pady=10)
+            card.pack(fill="x", pady=(0, 8))
+            left = tk.Frame(card, bg=PANEL)
+            left.pack(side="left", fill="x", expand=True)
+            tk.Label(left, text=title, font=("Segoe UI", 11, "bold"),
+                     bg=PANEL, fg=TEXT, anchor="w").pack(fill="x")
+            tk.Label(left, text=desc, font=("Segoe UI", 9),
+                     bg=PANEL, fg=MUTED, anchor="w", justify="left").pack(fill="x")
+            btn = tk.Button(card, text="", font=("Segoe UI", 10, "bold"), bd=0,
+                            padx=12, pady=8, cursor="hand2")
+            btn.pack(side="right", padx=(10, 0))
+            return btn
+
+        self.set_star_btn = make_row(
+            "⭐ Star animation",
+            "Spinning rarity star + star particles on rolls of 20K and above.")
+        self.set_star_btn.configure(command=self.toggle_star)
+
+        self.set_fast_btn = make_row(
+            "⚡ Fast rolls",
+            "Skip the dice cutscene instantly. Unlocked by the Fast Roll upgrade.")
+        self.set_fast_btn.configure(command=self.toggle_fast)
+
+        self.set_sound_btn = make_row(
+            "🔊 Sound",
+            "Chime when a Rainbow+ roll lands.")
+        self.set_sound_btn.configure(command=self.toggle_sound)
+
+        self.set_public_btn = make_row(
+            "🌍 Public leaderboard",
+            "Publish your best roll to the shared world board. Turn this off "
+            "to keep new scores private.")
+        self.set_public_btn.configure(command=self.toggle_public)
+
+        self.set_color_btn = make_row(
+            "🎨 Roll color style",
+            f"{len(COLOR_THEMES)} gradient palettes. Random picks a new one "
+            "each roll; Tier matches rarity; Rainbow animates the full spectrum.")
+        self.set_color_btn.configure(command=self.cycle_color_mode)
+
+        name_card = tk.Frame(page, bg=PANEL, padx=12, pady=10)
+        name_card.pack(fill="x", pady=(0, 8))
+        name_left = tk.Frame(name_card, bg=PANEL)
+        name_left.pack(side="left", fill="x", expand=True)
+        tk.Label(name_left, text="👤 Player name",
+                 font=("Segoe UI", 11, "bold"), bg=PANEL, fg=TEXT,
+                 anchor="w").pack(fill="x")
+        tk.Label(name_left, text="Shown on your leaderboard. Up to 20 characters.",
+                 font=("Segoe UI", 9), bg=PANEL, fg=MUTED,
+                 anchor="w").pack(fill="x")
+        name_right = tk.Frame(name_card, bg=PANEL)
+        name_right.pack(side="right", padx=(10, 0))
+        self.username_entry = tk.Entry(
+            name_right, font=("Segoe UI", 10), bg=PANEL2, fg=TEXT,
+            insertbackground=TEXT, width=18, bd=0, relief="flat")
+        self.username_entry.pack(side="left", ipady=6, padx=(0, 6))
+        self.username_entry.bind("<Return>", lambda e: self.save_username())
+        self.username_save_btn = tk.Button(
+            name_right, text="SAVE", font=("Segoe UI", 10, "bold"), bd=0,
+            padx=12, pady=7, bg="#33427a", fg=TEXT, cursor="hand2",
+            command=self.save_username)
+        self.username_save_btn.pack(side="left")
+        self.username_entry.insert(0, self.state.get("username", "Player"))
+
+        reset_card = tk.Frame(page, bg="#2a1620", padx=12, pady=10)
+        reset_card.pack(fill="x", pady=(4, 8))
+        rleft = tk.Frame(reset_card, bg="#2a1620")
+        rleft.pack(side="left", fill="x", expand=True)
+        tk.Label(rleft, text="⚠ Reset save", font=("Segoe UI", 11, "bold"),
+                 bg="#2a1620", fg="#ff8e9e", anchor="w").pack(fill="x")
+        tk.Label(rleft, text="Erase LP, upgrades, rebirths, index, leaderboard and stats. "
+                            "Your name is kept.",
+                 font=("Segoe UI", 9), bg="#2a1620", fg=MUTED, anchor="w").pack(fill="x")
+        tk.Button(reset_card, text="RESET", font=("Segoe UI", 10, "bold"), bd=0,
+                  padx=12, pady=8, bg="#5a2436", fg="#ffb3c1", cursor="hand2",
+                  command=self.reset_save).pack(side="right", padx=(10, 0))
+
+        tk.Label(page,
+                 text="Luck Names type faster on lower tiers — 50K+ types 2 letters at a time, "
+                      "500K+ types 1 letter at a time, below 50K the name just appears.",
+                 font=("Segoe UI", 9), bg=BG, fg=DIM, wraplength=740,
+                 justify="left", anchor="w").pack(fill="x", pady=(6, 0))
+
+        tk.Label(page, text="🛠 Admin panel: Ctrl+Shift+A",
+                 font=("Segoe UI", 9, "bold"), bg=BG, fg=DIM,
+                 anchor="w").pack(fill="x", pady=(4, 0))
+
+    def toggle_star(self):
+        self.state["star_spin"] = not self.state["star_spin"]
+        if not self.state["star_spin"]:
+            self._hide_star()
+        else:
+            self._refresh_star()
+        self._update_settings_buttons()
+        self._dirty = True
+
+    def toggle_sound(self):
+        self.state["sound"] = not self.state["sound"]
+        self._update_settings_buttons()
+        self._dirty = True
+
+    def cycle_color_mode(self):
+        order = ("random", "tier", "rainbow")
+        current = str(self.state.get("color_mode", "random"))
+        try:
+            index = order.index(current)
+        except ValueError:
+            index = 0
+        self.state["color_mode"] = order[(index + 1) % len(order)]
+        self._dirty = True
+        self._update_settings_buttons()
+        self.save_state()
+        # Repaint the current result so the change is visible immediately.
+        if self._has_result and self._last_result is not None:
+            tier = TIERS[self._last_result["tier"]]
+            palette, rainbow = self._pick_result_palette(tier)
+            self._result_palette = palette
+            self._result_accent = palette[-1]
+            self._result_rainbow = rainbow
+            self._apply_result_colors(0.0)
+            if rainbow:
+                self._animate_colors()
+
+    def toggle_public(self):
+        self.state["public_on"] = not bool(self.state.get("public_on", True))
+        self._dirty = True
+        self._update_settings_buttons()
+        if self.state["public_on"]:
+            self._public_mark_dirty()
+            self._request_public_board(force=True)
+        else:
+            self._public_dirty = False
+        self._refresh_leaderboard()
+        self.save_state()
+
+    def _update_settings_buttons(self):
+        on = self.state["star_spin"]
+        self.set_star_btn.configure(text="ON" if on else "OFF",
+                                    bg="#2e4a38" if on else PANEL2,
+                                    fg="#9dffc4" if on else DIM)
+        sound = self.state["sound"]
+        self.set_sound_btn.configure(text="ON" if sound else "OFF",
+                                     bg="#2e4a38" if sound else PANEL2,
+                                     fg="#9dffc4" if sound else DIM)
+        public_on = bool(self.state.get("public_on", True))
+        self.set_public_btn.configure(
+            text="ON" if public_on else "OFF",
+            bg="#2e4a38" if public_on else PANEL2,
+            fg="#9dffc4" if public_on else DIM,
+        )
+        mode = str(self.state.get("color_mode", "random"))
+        self.set_color_btn.configure(
+            text=mode.upper(),
+            bg="#2e3f4a" if mode != "random" else PANEL2,
+            fg="#9de3ff" if mode != "random" else MUTED,
+        )
+        unlocked = self.state["upgrades"]["fastroll"] > 0
+        fast = unlocked and self.state["fast"]
+        self.set_fast_btn.configure(
+            text=("ON" if fast else "OFF") if unlocked else "🔒 LOCKED",
+            state="normal" if unlocked else "disabled",
+            bg=("#2e4a38" if fast else PANEL2) if unlocked else PANEL2,
+            fg=("#9dffc4" if fast else DIM) if unlocked else DIM,
+            disabledforeground=DIM,
+        )
+
+    # ------------------------------------------------------------- game math
+    # The curve is just a log10 multiplier for rolls. Values above this still
+    # roll fine, but anything bigger is already past the Decimal exponent cap.
+    LUCK_CURVE_CAP = 1e12
+
+    def luck_curve(self):
+        try:
+            luck = self.state["upgrades"]["luck"]
+            rebirths = self.state["rebirths"]
+            if isinstance(luck, Decimal) or isinstance(rebirths, Decimal):
+                bonus = (Decimal("1.25")
+                         + Decimal("0.12") * luck
+                         + Decimal("0.5") * rebirths)
+                if not bonus.is_finite():
+                    return self.LUCK_CURVE_CAP
+                if bonus >= Decimal(str(self.LUCK_CURVE_CAP)):
+                    return self.LUCK_CURVE_CAP
+                return float(bonus)
+            value = 1.25 + 0.12 * luck + 0.5 * rebirths
+        except (ArithmeticError, OverflowError, TypeError, ValueError):
+            return self.LUCK_CURVE_CAP
+        if not math.isfinite(value) or value > self.LUCK_CURVE_CAP:
+            return self.LUCK_CURVE_CAP
+        return value
+
+    def _auto_interval(self):
+        if self.state["upgrades"]["autoroll"] <= 0:
+            return None
+        return max(0.4, 4.0 * (0.8 ** self.state["upgrades"]["autospeed"]))
+
+    def _roll_one(self):
+        if self._force_next is not None:
+            raw = self._force_next
+            val = raw if isinstance(raw, Decimal) else max(1, int(raw))
+            self._force_next = None
+            return {"val": val, "tier": self.tier_index(val), "crit": False}
+        u = random.random()
+        a = self.luck_curve()
+        denominator = max(1e-16, 1.0 - u)
+        log10_value = math.log10(1.0 / denominator) * a
+        if not math.isfinite(log10_value):
+            log10_value = DECIMAL_EXP_LIMIT - 100
+        log10_value = min(log10_value, DECIMAL_EXP_LIMIT - 100)
+        if log10_value < 320:
+            try:
+                val = int((1.0 / denominator) ** a)
+            except (OverflowError, ValueError):
+                val = number_from_log10(log10_value)
+        else:
+            val = number_from_log10(log10_value)
+        crit = False
+        try:
+            crit_chance = min(1.0, 0.02 * self.state["upgrades"]["crit"])
+        except (OverflowError, TypeError):
+            crit_chance = 1.0
+        if crit_chance > 0 and random.random() < crit_chance:
+            crit = True
+            try:
+                val *= 10
+            except (OverflowError, InvalidOperation):
+                pass
+        val = max(1, val)
+        return {"val": val, "tier": self.tier_index(val), "crit": crit}
+
+    def tier_index(self, val):
+        for i, tier in enumerate(TIERS):
+            if val <= tier["hi"]:
+                return i
+        return len(TIERS) - 1
+
+    def _gain_lp(self, amount):
+        if amount <= 0:
+            return
+        try:
+            mult = 1 + 0.2 * self.state["upgrades"]["fortune"]
+        except (OverflowError, TypeError):
+            mult = 1.0
+        if not math.isfinite(mult) or mult > 1e18:
+            mult = 1e18
+        gain = int(amount * mult)
+        self.state["lp"] += gain
+        self.state["total_lp"] += gain
+        self.earn_window.append((time.time(), gain))
+
+    def _apply_results(self, results):
+        total = 0
+        previous_best = _coerce_number(self.state.get("best", 0))
+        for r in results:
+            tier = TIERS[r["tier"]]
+            total += tier["reward"]
+            cell = self.state["index"][tier["name"]]
+            cell["count"] += 1
+            cell["best"] = max(cell["best"], r["val"])
+            self.state["rolls"] += 1
+            self.state["best"] = max(self.state["best"], r["val"])
+        if self.state["best"] > previous_best:
+            self._public_mark_dirty()
+        # Newest results first: appendleft in roll order so the feed starts
+        # with the last roll of the batch, and keep the whole batch visible.
+        for r in results:
+            self.feed.appendleft(r)
+        # Render once for the whole batch. Rendering inside the loop rebuilt
+        # the entire feed for every result, which made Multi Roll lag hard.
+        self._render_feed()
+        if not self.state.get("admin_used"):
+            self._record_leaderboard(results)
+        self._gain_lp(total)
+        self._dirty = True
+        self._refresh_stats()
+        if self._chosen_tab == "upgrades":
+            self._refresh_upgrade_cards()
+        elif self._chosen_tab == "index":
+            self._refresh_index()
+
+    def _on_enter(self, event):
+        if isinstance(event.widget, (tk.Entry, tk.Text)):
+            return
+        self.do_roll()
+
+    def do_roll(self):
+        if self._scene_active:
+            return
+        self._suppress_auto_until = time.perf_counter() + 1.8
+        count = 1 if self._force_next is not None else 1 + self.state["upgrades"]["multi"]
+        results = [self._roll_one() for _ in range(count)]
+        self._apply_results(results)
+        best = max(results, key=lambda r: (r["val"], r["crit"]))
+        fast_ready = self.state["fast"] and self.state["upgrades"]["fastroll"] > 0
+        if fast_ready:
+            self._reveal(best)
+        else:
+            self._start_scene(best, results)
+
+    # ------------------------------------------------------------ feed/stats
+    def _record_leaderboard(self, results):
+        """Keep the best personal rolls. Admin-modified saves are excluded."""
+        board = list(self.state.get("leaderboard", []))
+        now = time.time()
+        for r in results:
+            board.append({
+                "val": r["val"],
+                "tier": r["tier"],
+                "crit": bool(r["crit"]),
+                "when": now,
+            })
+        board.sort(key=lambda e: (e["val"], e["crit"], e["when"]),
+                   reverse=True)
+        self.state["leaderboard"] = board[:LEADERBOARD_SIZE]
+        if self._chosen_tab == "leaderboard":
+            self._refresh_leaderboard()
+
+    def _render_feed(self):
+        for widget in self.feed_frame.winfo_children():
+            widget.destroy()
+        # Wrap the latest results instead of hiding most of a Multi Roll batch.
+        for idx, r in enumerate(list(self.feed)[:30]):
+            tier = TIERS[r["tier"]]
+            color = self._display_color(tier)
+            text = fmt_number(r["val"]) + ("✦" if r["crit"] else "")
+            tk.Label(self.feed_frame, text=text, font=("Segoe UI", 9, "bold"),
+                     bg=BG, fg=color).grid(
+                row=idx // 10, column=idx % 10, sticky="w", padx=(0, 8), pady=1)
+
+    def _refresh_stats(self):
+        self.stat_labels["rolls"].configure(text=fmt_number(self.state["rolls"]))
+        best = self.state["best"]
+        self.stat_labels["best"].configure(
+            text=("1 in " + fmt_number(best)) if best else "—")
+        now = time.time()
+        while self.earn_window and now - self.earn_window[0][0] > 30:
+            self.earn_window.popleft()
+        if self.earn_window:
+            span = max(3.0, now - self.earn_window[0][0])
+            lps = sum(g for _, g in self.earn_window) / span
+        else:
+            lps = 0.0
+        self.stat_labels["lpsec"].configure(text=fmt_number(int(lps)) + "/s")
+        self.stat_labels["total_lp"].configure(
+            text=fmt_number(self.state["total_lp"]))
+        self.stat_labels["rebirths"].configure(
+            text=fmt_number(self.state["rebirths"]))
+        luck = self.luck_curve()
+        self.stat_labels["luck"].configure(
+            text=("∞" if luck >= 1e18 else f"{luck:.2f}"))
+
+    def _update_lp_badges(self):
+        text = f"💎 {fmt_number(self.state['lp'])} LP"
+        self.lp_badge.configure(text=text)
+        self.up_lp.configure(text=text)
+
+    # ------------------------------------------------------------- reveal ui
+    def _display_color(self, tier):
+        if tier["kind"] == "solid":
+            return tier["color"]
+        if tier["kind"] == "gradient":
+            return "#8fe6ff"
+        return "#ff8fd8"
+
+    def _pick_result_palette(self, tier):
+        """Choose a gradient for one result according to the player setting."""
+        tier_palettes = TIER_PALETTES.get(tier["name"], [])
+        mode = str(self.state.get("color_mode", "random"))
+        if mode == "tier" and tier_palettes:
+            palette = random.choice(tier_palettes)
+        elif mode == "rainbow":
+            base = random.random()
+            palette = (
+                hsv_hex(base, 0.85, 1.0),
+                hsv_hex(base + 1 / 3, 0.90, 1.0),
+                hsv_hex(base + 2 / 3, 0.90, 1.0),
+            )
+        elif tier_palettes and random.random() < 0.5:
+            # Half the time keep the tier's own colors; otherwise pull from
+            # the wider shared palette so consecutive rolls look different.
+            palette = random.choice(tier_palettes)
+        else:
+            palette = random.choice(COLOR_THEMES + list(tier_palettes))
+        rainbow = (mode == "rainbow"
+                   or (tier["kind"] == "rainbow"
+                       and random.random() < RAINBOW_CHANCE.get(tier["name"], 0.0)))
+        return palette, rainbow
+
+    def _show_result(self, result):
+        self._stop_color_anim()
+        self._reset_text_offset()
+        for widget in self.result_chars_frame.winfo_children():
+            widget.destroy()
+        self._result_labels = []
+
+        tier = TIERS[result["tier"]]
+        self._result_palette, self._result_rainbow = self._pick_result_palette(tier)
+        self._result_accent = self._result_palette[-1]
+        self._result_text_base = []
+        text_font = tkfont.Font(family="Consolas", size=30, weight="bold")
+        number = fmt_number(result["val"])
+        widths = [text_font.measure(ch) for ch in number]
+        prefix_w = text_font.measure("1 in ")
+        total = prefix_w + sum(widths)
+        x = max(0.0, (self._result_text_width - total) / 2)
+        y = max(0, (self._result_text_height
+                    - text_font.metrics("linespace")) // 2)
+        prefix = tk.Label(self.result_chars_frame, text="1 in ",
+                          font=("Consolas", 30, "bold"), bg=BG, fg=MUTED)
+        prefix.place(x=int(x), y=y)
+        self._result_text_base.append((prefix, int(x), y))
+        x += prefix_w
+        for ch, w in zip(number, widths):
+            lbl = tk.Label(self.result_chars_frame, text=ch,
+                           font=("Consolas", 30, "bold"), bg=BG, fg=TEXT)
+            lbl.place(x=int(x), y=y)
+            self._result_labels.append(lbl)
+            self._result_text_base.append((lbl, int(x), y))
+            x += w
+
+        self._result_tier = result["tier"]
+        self._anim_phase = 0.0
+        self._apply_result_colors(0.0)
+
+        label = tier["name"].upper()
+        if result["crit"]:
+            label = "✦ CRIT ×10 ✦   " + label
+        self.tier_label.configure(text=label, fg=tier["name_color"])
+        self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
+
+        if self._result_rainbow:
+            self._animate_colors()
+
+    def _apply_result_colors(self, phase):
+        labels = self._result_labels
+        count = max(1, len(labels))
+        for i, lbl in enumerate(labels):
+            if self._result_rainbow:
+                hue = (i / count * 0.9 + phase) % 1.0
+                lbl.configure(fg=hsv_hex(hue, 0.8, 1.0))
+            else:
+                f = i / max(1, count - 1) if count > 1 else 0.0
+                lbl.configure(fg=gradient_color(self._result_palette, f))
+
+    def _animate_colors(self):
+        try:
+            if not self._result_rainbow:
+                return
+            self._anim_phase = (self._anim_phase + 0.03) % 1.0
+            self._apply_result_colors(self._anim_phase)
+            self._color_job = self.root.after(90, self._animate_colors)
+        except tk.TclError:
+            return
+
+    def _stop_color_anim(self):
+        if self._color_job is not None:
+            try:
+                self.root.after_cancel(self._color_job)
+            except Exception:
+                pass
+            self._color_job = None
+
+    # ---------------------------------------------------------- dice cutscene
+    def _draw_die(self, cx, cy, size, angle_deg, face, tag="scene", accent=None,
+                  shadow=True):
+        h = size / 2.0
+        ang = math.radians(angle_deg)
+        ca, sa = math.cos(ang), math.sin(ang)
+
+        def rot(px, py):
+            return (cx + px * ca - py * sa, cy + px * sa + py * ca)
+
+        k = max(3.0, h * 0.22)
+        local = [(-h + k, -h), (h - k, -h), (h, -h + k), (h, h - k),
+                 (h - k, h), (-h + k, h), (-h, h - k), (-h, -h + k)]
+        corners = [rot(x, y) for x, y in local]
+
+        shadow_pts = [(x + 10, y + 14) for x, y in corners]
+        if shadow:
+            self.canvas.create_polygon(
+                *[c for pt in shadow_pts for c in pt], fill="#070a12",
+                outline="", tags=tag)
+        self.canvas.create_polygon(
+            *[c for pt in corners for c in pt],
+            fill="#f1f4ff", outline=accent or "#97a3c8", width=2, tags=tag)
+
+        grid = h * 0.52
+        pips = {
+            1: [(0, 0)],
+            2: [(-1, -1), (1, 1)],
+            3: [(-1, -1), (0, 0), (1, 1)],
+            4: [(-1, -1), (1, -1), (-1, 1), (1, 1)],
+            5: [(-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)],
+            6: [(-1, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (1, 1)],
+        }
+        radius = max(2.5, size * 0.075)
+        for gx, gy in pips.get(face, []):
+            px, py = rot(gx * grid, gy * grid)
+            self.canvas.create_oval(px - radius, py - radius, px + radius, py + radius,
+                                    fill="#1b2340", outline="", tags=tag)
+
+    def _draw_idle_scene(self):
+        self.canvas.delete("scene")
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
+        if width < 50 or height < 50:
+            width, height = 760, 300
+        self._draw_die(width / 2, height / 2 - 6, 120, -8, random.randint(1, 6))
+        self.canvas.create_text(width / 2, height - 26, text="Press ROLL to test your luck",
+                                fill=MUTED, font=("Segoe UI", 10), tags="scene")
+
+    def _start_scene(self, result, results=None):
+        self._stop_particles()
+        self._stop_color_anim()
+        self._hide_star()
+        self._cancel_name_build()
+        self._reset_text_offset()
+        if self._scene_job is not None:
+            try:
+                self.root.after_cancel(self._scene_job)
+            except Exception:
+                pass
+            self._scene_job = None
+        self.result_overlay.place_forget()
+        self.canvas.delete("scene")
+        self.canvas.delete("boom")
+        self.roll_btn.configure(state="disabled", text="🎲  ROLLING…")
+        self._scene_active = True
+        if results is None:
+            results = [result]
+        count = len(results)
+        duration = 1.35 + 0.07 * result["tier"]
+        if count > 1:
+            duration += min(0.45, 0.02 * count)
+        best_index = max(range(count),
+                         key=lambda i: (results[i]["val"], results[i]["crit"]))
+        self._scene_data = {
+            "start": time.perf_counter(),
+            "duration": duration,
+            "result": result,
+            "results": results,
+            "faces": [random.randint(1, 6) for _ in results],
+            "best_index": best_index,
+            "labels": [fmt_number(r["val"]) + ("✦" if r["crit"] else "")
+                       for r in results],
+            "colors": [self._display_color(TIERS[r["tier"]]) for r in results],
+            "best_text": f"BEST  1 in {fmt_number(result['val'])}",
+            "best_color": self._display_color(TIERS[result["tier"]]),
+            "label_items": {},
+            "label_settled": set(),
+        }
+        self._scene_step()
+
+    def _scene_step(self):
+        data = self._scene_data
+        if data is None:
+            return
+        try:
+            elapsed = time.perf_counter() - data["start"]
+            t = elapsed / data["duration"]
+            if t >= 1.0:
+                self._finish_scene()
+                return
+            self._render_scene(t)
+            results = data.get("results", [])
+            # Multi Roll scenes draw many dice, so ~33fps keeps them smooth
+            # without hammering Tk's canvas 60 times a second.
+            delay = 30 if len(results) > 1 else 16
+            self._scene_job = self.root.after(delay, self._scene_step)
+        except tk.TclError:
+            return
+
+    def _render_scene(self, t):
+        data = self._scene_data
+        if data is not None and len(data.get("results", [])) > 1:
+            # Labels are cached as static canvas items; only the moving dice
+            # and header need to be rebuilt each frame.
+            self.canvas.delete("scene_die")
+            self.canvas.delete("scene_top")
+        else:
+            self.canvas.delete("scene")
+        width = max(50, self.canvas.winfo_width())
+        height = max(50, self.canvas.winfo_height())
+        if data is not None and len(data.get("results", [])) > 1:
+            self._render_multi_scene(t, width, height, data)
+            return
+        cx, cy = width / 2, height / 2
+        accent = (self._display_color(TIERS[data["result"]["tier"]])
+                  if data is not None else None)
+        tumble_end, zoom_end = 0.55, 0.8
+
+        if t < tumble_end:
+            p = t / tumble_end
+            x = 90 + (cx - 90) * ease_out_cubic(p)
+            bounce = abs(math.sin(p * math.pi * 2.4)) * (70 * (1 - p * 0.35))
+            y = cy + 40 - bounce
+            self._draw_die(x, y, 110, p * 540, random.randint(1, 6),
+                           accent=accent)
+            self.canvas.create_text(width / 2, height - 24, text="ROLLING…",
+                                    fill=MUTED, font=("Segoe UI", 10, "bold"), tags="scene")
+        elif t < zoom_end:
+            p = (t - tumble_end) / (zoom_end - tumble_end)
+            e = ease_in_cubic(p)
+            self._draw_die(cx, cy, 110 + 290 * e, (1 - e) * 180,
+                           random.randint(1, 6), accent=accent)
+        else:
+            p = (t - zoom_end) / (1 - zoom_end)
+            if p < 0.5:
+                self.canvas.create_rectangle(0, 0, width, height, fill="white",
+                                             outline="", tags="scene")
+            else:
+                stipple = "gray50" if p < 0.8 else "gray25"
+                self.canvas.create_rectangle(0, 0, width, height, fill="white",
+                                             outline="", stipple=stipple, tags="scene")
+
+    def _render_multi_scene(self, t, width, height, data):
+        results = data["results"]
+        count = len(results)
+        rows = 1 if count <= 10 else 2
+        cols = math.ceil(count / rows)
+        cell_w = (width - 60) / cols
+        cell_h = (height - 74) / rows
+        size = min(82.0, cell_w - 10.0, cell_h - 38.0)
+        size = max(24.0, size)
+        total_w = cols * cell_w
+        total_h = rows * cell_h
+        x0 = width / 2 - total_w / 2 + cell_w / 2
+        y0 = height / 2 - total_h / 2 + cell_h / 2 - 6
+        stagger = min(0.013, 0.18 / max(1, count))
+        entry = 0.46
+        flash_start = 0.83
+        best_index = data.get("best_index", 0)
+        labels = data.get("labels") or [
+            fmt_number(r["val"]) + ("✦" if r["crit"] else "") for r in results
+        ]
+        colors = data.get("colors") or [
+            self._display_color(TIERS[r["tier"]]) for r in results
+        ]
+        label_items = data.setdefault("label_items", {})
+        label_settled = data.setdefault("label_settled", set())
+        if (data.get("layout_width") != width
+                or data.get("layout_height") != height):
+            for item in label_items.values():
+                self.canvas.delete(item)
+            label_items.clear()
+            label_settled.clear()
+            data["layout_width"] = width
+            data["layout_height"] = height
+
+        if t >= flash_start:
+            p = (t - flash_start) / (1.0 - flash_start)
+            if p < 0.5:
+                self.canvas.create_rectangle(
+                    0, 0, width, height, fill="white", outline="",
+                    tags=("scene", "scene_top"))
+            else:
+                stipple = "gray50" if p < 0.8 else "gray25"
+                self.canvas.create_rectangle(
+                    0, 0, width, height, fill="white", outline="",
+                    stipple=stipple, tags=("scene", "scene_top"))
+            return
+
+        if t < 0.64:
+            self.canvas.create_text(
+                width / 2, 18, text=f"MULTI ROLL ×{count}",
+                fill=MUTED, font=("Segoe UI", 9, "bold"),
+                tags=("scene", "scene_top"))
+        else:
+            best_text = data.get("best_text")
+            if best_text is None:
+                best_text = f"BEST  1 in {fmt_number(results[best_index]['val'])}"
+            self.canvas.create_text(
+                width / 2, 18, text=best_text,
+                fill=data.get("best_color",
+                             self._display_color(TIERS[results[best_index]["tier"]])),
+                font=("Segoe UI", 9, "bold"), tags=("scene", "scene_top"))
+
+        for i, r in enumerate(results):
+            col = i % cols
+            row = i // cols
+            tx = x0 + col * cell_w
+            ty = y0 + row * cell_h
+            start = i * stagger
+            if t < start:
+                continue
+            p = min(1.0, (t - start) / entry)
+            e = ease_out_cubic(p)
+            accent = colors[i]
+            if p < 1.0:
+                y = ty - 180 * (1.0 - e)
+                angle = (1.0 - e) * 720 + i * 23
+                face = (data["faces"][i] + int(e * 17)) % 6 + 1
+                drop_size = size * (0.55 + 0.45 * e)
+                self._draw_die(tx, y, drop_size, angle, face,
+                               tag=("scene", "scene_die"), accent=accent,
+                               shadow=count <= 12)
+                continue
+
+            land = t - (start + entry)
+            bounce = 0.0
+            if 0.0 <= land < 0.14:
+                bounce = math.sin(land / 0.14 * math.pi) * size * 0.10
+            y = ty - bounce
+            if i == best_index and t >= 0.64:
+                pulse = 1.0 + 0.035 * math.sin(t * 34 + i)
+                rr = size * 0.68 * pulse
+                self.canvas.create_oval(
+                    tx - rr, y - rr, tx + rr, y + rr,
+                    outline=accent, width=2, dash=(4, 4),
+                    tags=("scene", "scene_die"))
+            self._draw_die(tx, y, size, 0, data["faces"][i],
+                           tag=("scene", "scene_die"), accent=accent,
+                           shadow=count <= 12)
+
+            item = label_items.get(i)
+            if item is None:
+                label_size = max(7, min(11, int(size * 0.16)))
+                item = self.canvas.create_text(
+                    tx, ty + size / 2 + 33,
+                    text=labels[i], fill=accent,
+                    font=("Segoe UI", label_size, "bold"),
+                    tags=("scene", "scene_label"))
+                label_items[i] = item
+            if i not in label_settled:
+                label_p = min(1.0, land / 0.16) if land > 0 else 0.0
+                lift = 20 * (1.0 - ease_out_cubic(label_p))
+                self.canvas.coords(item, tx, ty + size / 2 + 13 + lift)
+                if label_p >= 1.0:
+                    label_settled.add(i)
+
+    def _finish_scene(self):
+        self._scene_job = None
+        data = self._scene_data
+        self._scene_data = None
+        self._scene_active = False
+        self.canvas.delete("scene")
+        if data is not None:
+            self._reveal(data["result"])
+        else:
+            self.roll_btn.configure(state="normal", text="🎲  ROLL")
+
+    def _reveal(self, result):
+        self._scene_active = False
+        self._scene_job = None
+        self._has_result = True
+        self.canvas.delete("scene")
+        self.roll_btn.configure(state="normal", text="🎲  ROLL")
+
+        tier = TIERS[result["tier"]]
+        self._last_result = result
+        self._show_result(result)
+
+        star_wanted = self.state["star_spin"] and result["val"] >= STAR_MIN
+        fast_ready = self.state["fast"] and self.state["upgrades"]["fastroll"] > 0
+        star_intro = star_wanted and not fast_ready
+        if star_intro:
+            self._start_star_intro(result)
+        else:
+            if star_wanted:
+                self._refresh_star()
+            else:
+                self._hide_star()
+            self._build_name_for(result)
+            if not fast_ready:
+                self._begin_fly_in(result)
+            else:
+                self._reset_text_offset()
+
+        if result["tier"] >= 3:
+            bg = self._display_color(tier)
+            self.roll_btn.configure(bg=bg, fg="#141824",
+                                    activebackground=bg, activeforeground="#141824")
+        else:
+            self.roll_btn.configure(bg="#2b3563", fg=TEXT,
+                                    activebackground="#39447c", activeforeground=TEXT)
+
+        if not star_intro:
+            now = time.perf_counter()
+            if now - self._last_burst > 0.3:
+                self._last_burst = now
+                self._spawn_particles(tier)
+            self._maybe_chime(result["tier"])
+
+    # --------------------------------------------------------- star + names
+    def _refresh_star(self):
+        self._hide_star()
+        result = self._last_result
+        if result is None or not self.state["star_spin"] or result["val"] < STAR_MIN:
+            return
+        self._star_tier = result["tier"]
+        self._star_angle = 0.0
+        self._star_scale = 1.0
+        try:
+            if self.result_chars_frame.winfo_manager():
+                self.star_canvas.pack(before=self.result_chars_frame, pady=(0, 2))
+            else:
+                self.star_canvas.pack(pady=(0, 2))
+        except tk.TclError:
+            return
+        self._star_step()
+
+    def _start_star_intro(self, result):
+        self._cancel_name_build()
+        self._stop_text_shake()
+        self._hide_star()
+        self._star_tier = result["tier"]
+        self._star_scale = 1.45
+        self._star_angle = 0.0
+        self._star_intro_result = result
+        self.name_label.configure(text="")
+        self.result_overlay.place_forget()
+        self._fx_sparks = []
+        for _ in range(140):
+            self._fx_sparks.append({
+                "ang": random.uniform(0, math.tau),
+                "speed": random.uniform(0.18, 1.05),
+                "size": random.uniform(2.0, 7.0),
+                "star": random.random() < 0.4,
+                "spin": random.uniform(0, math.tau),
+                "tint": random.random(),
+            })
+        try:
+            self.fx_canvas.place(relx=0, rely=0, relwidth=1, relheight=1)
+            self.fx_canvas.delete("all")
+        except tk.TclError:
+            return
+        self._star_intro_start = time.perf_counter()
+        self._star_intro_job = self.root.after(16, self._star_intro_step)
+
+    def _star_intro_step(self):
+        try:
+            t = time.perf_counter() - self._star_intro_start
+            boom = 0.0
+            if t < 0.62:
+                # zoom out: big -> tiny
+                p = t / 0.62
+                scale = 1.45 - 1.29 * ease_in_out_cubic(p)
+                spin = 0.14
+            elif t < 0.86:
+                # hold before the charge-up
+                scale = 0.16
+                spin = 0.08
+            elif t < 1.64:
+                # zoom in: tiny -> huge
+                p = (t - 0.86) / 0.78
+                scale = 0.16 + 1.16 * ease_out_cubic(p)
+                spin = 0.20
+            elif t < 2.16:
+                # BOOM
+                p = (t - 1.64) / 0.52
+                boom = ease_out_cubic(p)
+                scale = 1.32 + 0.36 * math.sin(math.pi * p)
+                spin = 0.26
+            else:
+                scale = 1.0
+                spin = 0.0
+            self._star_scale = max(0.05, scale)
+            self._star_angle = (self._star_angle + spin) % math.tau
+            self._draw_intro_star(self._star_scale, boom)
+            if t >= 2.16:
+                self._star_intro_job = None
+                self._after_star_intro()
+            else:
+                self._star_intro_job = self.root.after(16, self._star_intro_step)
+        except tk.TclError:
+            return
+
+    def _after_star_intro(self):
+        self._star_scale = 1.0
+        try:
+            self.fx_canvas.delete("all")
+            self.fx_canvas.place_forget()
+        except tk.TclError:
+            pass
+        try:
+            self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
+            self.result_overlay.tkraise()
+            self.result_chars_frame.pack(pady=(0, 0))
+            self.name_frame.pack(pady=(2, 0))
+            self.tier_label.pack(pady=(6, 0))
+        except tk.TclError:
+            return
+        self._refresh_star()
+        result = self._star_intro_result
+        if result is not None:
+            self._build_name_for(result)
+            tier = TIERS[result["tier"]]
+            self._last_burst = time.perf_counter()
+            self._spawn_particles(tier)
+            self._maybe_chime(result["tier"])
+            self._begin_fly_in(result)
+
+    def _begin_fly_in(self, result=None):
+        self._cancel_fly()
+        self._stop_text_shake()
+        if not self._result_text_base:
+            return
+        if result is None:
+            result = self._last_result
+        self._fly_tier = result["tier"] if result is not None else 0
+        self._fly_start = time.perf_counter()
+        self._fly_job = self.root.after(16, self._fly_step)
+
+    def _fly_step(self):
+        try:
+            base = self._result_text_base
+            if not base:
+                self._fly_job = None
+                return
+            duration = 0.55 + 0.025 * self._fly_tier
+            stagger = 0.018
+            elapsed = time.perf_counter() - self._fly_start
+            done = True
+            for i, (lbl, bx, by) in enumerate(base):
+                local = (elapsed - i * stagger) / duration
+                if local < 1.0:
+                    done = False
+                p = max(0.0, min(1.0, local))
+                ease = ease_out_cubic(p)
+                yoff = int(round(96 * (1.0 - ease)))
+                xoff = int(round((12 if i % 2 else -12) * (1.0 - ease)))
+                lbl.place(x=bx + xoff, y=by + yoff)
+            if done:
+                for lbl, bx, by in base:
+                    lbl.place(x=bx, y=by)
+                self._fly_job = None
+                self._start_text_shake(self._last_result)
+            else:
+                self._fly_job = self.root.after(16, self._fly_step)
+        except tk.TclError:
+            return
+
+    def _start_text_shake(self, result=None):
+        self._stop_text_shake()
+        if result is None or not self._result_text_base:
+            return
+        tier = max(0, min(int(result.get("tier", 0)), len(TIERS) - 1))
+        amp = 1.0 + tier * 0.8
+        if result.get("crit"):
+            amp += 2.0
+        self._shake_amp = min(9.0, amp)
+        # Higher luck shakes harder but slower.
+        self._shake_interval = int(48 + tier * 7)
+        self._shake_phase = random.uniform(0, math.tau)
+        self._shake_job = self.root.after(self._shake_interval, self._shake_step)
+
+    def _shake_step(self):
+        try:
+            self._shake_phase += 0.7
+            base = self._result_text_base
+            if not base:
+                self._shake_job = None
+                return
+            for i, (lbl, bx, by) in enumerate(base):
+                dy = math.sin(self._shake_phase + i * 0.55) * self._shake_amp
+                dx = math.cos(self._shake_phase * 0.73 + i * 0.33) * self._shake_amp * 0.5
+                lbl.place(x=bx + int(round(dx)), y=by + int(round(dy)))
+            self._shake_job = self.root.after(self._shake_interval, self._shake_step)
+        except tk.TclError:
+            return
+
+    def _stop_text_shake(self):
+        if self._shake_job is not None:
+            try:
+                self.root.after_cancel(self._shake_job)
+            except Exception:
+                pass
+            self._shake_job = None
+        try:
+            for lbl, bx, by in self._result_text_base:
+                lbl.place(x=bx, y=by)
+        except tk.TclError:
+            pass
+
+    def _cancel_fly(self):
+        if self._fly_job is not None:
+            try:
+                self.root.after_cancel(self._fly_job)
+            except Exception:
+                pass
+            self._fly_job = None
+
+    def _reset_text_offset(self):
+        self._cancel_fly()
+        self._stop_text_shake()
+        try:
+            self.result_chars_frame.pack_configure(pady=(0, 0))
+        except tk.TclError:
+            pass
+
+    def _star_step(self):
+        try:
+            self._draw_star(1.0)
+            self._star_angle = (self._star_angle + 0.10) % math.tau
+            self._star_job = self.root.after(45, self._star_step)
+        except tk.TclError:
+            return
+
+    def _draw_star(self, scale=1.0, boom=0.0):
+        c = self.star_canvas
+        c.delete("all")
+        if self._result_rainbow:
+            color = hsv_hex((time.time() * 0.42) % 1.0)
+            palette = [hsv_hex(i / 12) for i in range(12)]
+        else:
+            color = self._result_accent
+            palette = list(self._result_palette) or [color, "#ffffff"]
+        if not palette:
+            palette = [color, "#ffffff"]
+        cx = cy = 85
+
+        # layered halo
+        outer = star_points(cx, cy, 76 * scale, 36 * scale,
+                            -self._star_angle * 0.22)
+        c.create_polygon(*[v for pt in outer for v in pt],
+                         fill=palette[0], outline="", stipple="gray12")
+        glow = star_points(cx, cy, 64 * scale, 29 * scale,
+                           self._star_angle * 0.4)
+        c.create_polygon(*[v for pt in glow for v in pt],
+                         fill=color, outline="", stipple="gray25")
+
+        # rotating dotted orbit
+        for i in range(18):
+            ang = self._star_angle * 1.9 + i * math.tau / 18
+            rr = (59 + 4 * math.sin(self._star_angle * 3 + i)) * scale
+            x = cx + math.cos(ang) * rr
+            y = cy + math.sin(ang) * rr
+            dot = (2.4 if i % 2 == 0 else 1.3) * scale
+            c.create_oval(x - dot, y - dot, x + dot, y + dot,
+                          fill=palette[i % len(palette)], outline="")
+
+        # alternating starburst rays
+        for i in range(12):
+            ang = -self._star_angle * 0.55 + i * math.tau / 12
+            length = (76 if i % 2 == 0 else 56) * scale
+            spread = 0.045 if i % 2 == 0 else 0.075
+            tip = (cx + math.cos(ang) * length, cy + math.sin(ang) * length)
+            p1 = (cx + math.cos(ang - spread) * 10 * scale,
+                  cy + math.sin(ang - spread) * 10 * scale)
+            p2 = (cx + math.cos(ang + spread) * 10 * scale,
+                  cy + math.sin(ang + spread) * 10 * scale)
+            c.create_polygon(tip[0], tip[1], p1[0], p1[1], p2[0], p2[1],
+                             fill=palette[i % len(palette)] if i % 3 else color,
+                             outline="", stipple="gray50")
+
+        # secondary star behind the main one
+        back = star_points(cx, cy, 56 * scale, 23 * scale,
+                           -self._star_angle * 0.7 + 0.4)
+        c.create_polygon(*[v for pt in back for v in pt],
+                         fill=palette[0], outline=palette[-1],
+                         width=1, stipple="gray50")
+
+        # main star + inner highlight
+        pts = star_points(cx, cy, 48 * scale, 20 * scale, self._star_angle)
+        c.create_polygon(*[v for pt in pts for v in pt],
+                         fill=color, outline="#ffffff", width=1)
+        inner = star_points(cx, cy, 30 * scale, 12 * scale,
+                            -self._star_angle * 1.3)
+        c.create_polygon(*[v for pt in inner for v in pt],
+                         fill=palette[-1], outline="", stipple="gray25")
+
+        # core glow
+        core = max(2.0, 6.5 * scale)
+        c.create_oval(cx - core * 2.1, cy - core * 2.1,
+                      cx + core * 2.1, cy + core * 2.1,
+                      fill=palette[0], outline="", stipple="gray25")
+        c.create_oval(cx - core, cy - core, cx + core, cy + core,
+                      fill="#ffffff", outline="")
+
+        # lens flare
+        c.create_line(cx - 72 * scale, cy, cx + 72 * scale, cy,
+                      fill=palette[0], width=1, stipple="gray50")
+        c.create_line(cx, cy - 64 * scale, cx, cy + 64 * scale,
+                      fill=palette[0], width=1, stipple="gray50")
+
+        # orbiting sparkles
+        for i in range(6):
+            ang = self._star_angle * 2.2 + i * math.tau / 6
+            rr = 52 * scale
+            sx = cx + math.cos(ang) * rr
+            sy = cy + math.sin(ang) * rr
+            sp = (3.6 if i % 2 == 0 else 2.4) * scale
+            spts = star_points(sx, sy, sp, sp * 0.3, ang, points=4)
+            c.create_polygon(*[v for pt in spts for v in pt],
+                             fill=palette[(i + 1) % len(palette)], outline="")
+
+        if boom > 0.0:
+            # double shockwave
+            for delay, col in ((0.0, "#ffffff"), (0.16, palette[0])):
+                rp = min(1.0, max(0.0, (boom - delay) / (1.0 - delay)))
+                if rp <= 0:
+                    continue
+                radius = 26 + 110 * rp * scale
+                width = max(1, int(8 * (1.0 - rp)))
+                c.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
+                              outline=col, width=width,
+                              stipple="gray50" if rp < 0.85 else "")
+
+            # explosion spikes
+            for i in range(18):
+                ang = self._star_angle * 1.4 + i * math.tau / 18
+                outer_r = (40 + 95 * boom) * scale
+                p1 = (cx + math.cos(ang - 0.045) * 6.0,
+                      cy + math.sin(ang - 0.045) * 6.0)
+                p2 = (cx + math.cos(ang + 0.045) * 6.0,
+                      cy + math.sin(ang + 0.045) * 6.0)
+                tip = (cx + math.cos(ang) * outer_r,
+                       cy + math.sin(ang) * outer_r)
+                c.create_polygon(
+                    tip[0], tip[1], p1[0], p1[1], p2[0], p2[1],
+                    fill="#ffffff" if i % 3 else palette[i % len(palette)],
+                    outline="")
+
+            # white-core flash at the peak
+            if boom > 0.55:
+                fr = 85 * (boom - 0.55) / 0.45
+                c.create_oval(cx - fr, cy - fr, cx + fr, cy + fr,
+                              fill="#ffffff", outline="",
+                              stipple="gray12" if boom < 0.95 else "")
+
+        # The drawing above targets a 170px canvas; scale it up to fill the
+        # larger star canvas so the reveal is much more visible.
+        c.scale("all", 0, 0, 220 / 170, 220 / 170)
+
+    def _draw_intro_star(self, scale, boom=0.0):
+        c = self.fx_canvas
+        c.delete("all")
+        width = max(200, c.winfo_width())
+        height = max(120, c.winfo_height())
+        cx, cy = width / 2, height / 2
+        if self._result_rainbow:
+            color = hsv_hex((time.time() * 0.38) % 1.0)
+            palette = [hsv_hex(i / 12) for i in range(12)]
+        else:
+            color = self._result_accent
+            palette = list(self._result_palette) + ["#ffffff"]
+        base = min(width, height) * 0.34
+
+        # soft outer halo
+        glow = star_points(cx, cy, base * 1.42 * scale, base * 0.62 * scale,
+                           self._star_angle * 0.4)
+        c.create_polygon(*[v for pt in glow for v in pt],
+                         fill=color, outline="", stipple="gray25")
+
+        # long starburst rays (counter-spin)
+        for i in range(10):
+            ang = -self._star_angle * 0.55 + i * math.tau / 10
+            tip = (cx + math.cos(ang) * base * 1.62 * scale,
+                   cy + math.sin(ang) * base * 1.62 * scale)
+            a1, a2 = ang + 0.05, ang - 0.05
+            p1 = (cx + math.cos(a1) * base * 0.20 * scale,
+                  cy + math.sin(a1) * base * 0.20 * scale)
+            p2 = (cx + math.cos(a2) * base * 0.20 * scale,
+                  cy + math.sin(a2) * base * 0.20 * scale)
+            c.create_polygon(tip[0], tip[1], p1[0], p1[1], p2[0], p2[1],
+                             fill=color, outline="", stipple="gray50")
+
+        # main star
+        pts = star_points(cx, cy, base * scale, base * 0.42 * scale,
+                          self._star_angle)
+        c.create_polygon(*[v for pt in pts for v in pt],
+                         fill=color, outline="#ffffff", width=2)
+        core = max(2.0, base * 0.10 * scale)
+        c.create_oval(cx - core, cy - core, cx + core, cy + core,
+                      fill="#ffffff", outline="")
+
+        if boom > 0.0:
+            maxr = max(width, height)
+
+            # shockwave rings racing to the screen edges
+            for delay in (0.0, 0.18):
+                rp = min(1.0, max(0.0, (boom - delay) / (1.0 - delay)))
+                if rp <= 0:
+                    continue
+                radius = base * 0.35 + maxr * 0.74 * ease_out_cubic(rp)
+                wdt = max(1, int(16 * (1.0 - rp)))
+                c.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
+                              outline="#ffffff", width=wdt,
+                              stipple="gray50" if rp < 0.7 else "")
+
+            # explosion spikes across the whole scene
+            for i in range(18):
+                ang = self._star_angle * 1.3 + i * math.tau / 18
+                outer = maxr * (0.08 + 0.62 * boom)
+                inner = base * 0.08
+                spread = 0.016
+                p1 = (cx + math.cos(ang - spread) * inner,
+                      cy + math.sin(ang - spread) * inner)
+                p2 = (cx + math.cos(ang + spread) * inner,
+                      cy + math.sin(ang + spread) * inner)
+                tip = (cx + math.cos(ang) * outer, cy + math.sin(ang) * outer)
+                c.create_polygon(tip[0], tip[1], p1[0], p1[1], p2[0], p2[1],
+                                 fill="#ffffff" if i % 3 else color, outline="")
+
+            # full-screen spark burst
+            for s in self._fx_sparks:
+                dist = s["speed"] * maxr * 0.55 * (boom ** 0.7)
+                x = cx + math.cos(s["ang"]) * dist
+                y = cy + math.sin(s["ang"]) * dist
+                size = s["size"] * (1.0 - 0.35 * boom)
+                col = palette[int(s["tint"] * (len(palette) - 1))]
+                if s["star"]:
+                    spts = star_points(x, y, size * 1.7, size * 0.65,
+                                       s["spin"] + boom * 6.0)
+                    c.create_polygon(*[v for pt in spts for v in pt],
+                                     fill=col, outline="")
+                else:
+                    c.create_oval(x - size, y - size, x + size, y + size,
+                                  fill=col, outline="")
+
+            # white flash peaking mid-boom
+            flash = math.sin(math.pi * min(1.0, boom))
+            if flash > 0.30:
+                stipple = ("gray75" if flash < 0.50 else
+                           "gray50" if flash < 0.70 else
+                           "gray25" if flash < 0.88 else "")
+                c.create_rectangle(0, 0, width, height, fill="#ffffff",
+                                   outline="", stipple=stipple)
+
+    def _ensure_text_frames(self):
+        try:
+            self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
+            if not self.result_chars_frame.winfo_manager():
+                self.result_chars_frame.pack()
+            if not self.name_frame.winfo_manager():
+                self.name_frame.pack(pady=(2, 0))
+            if not self.tier_label.winfo_manager():
+                self.tier_label.pack(pady=(6, 0))
+        except tk.TclError:
+            pass
+
+    def _hide_star(self):
+        intro_active = self._star_intro_job is not None
+        for attr in ("_star_job", "_star_intro_job"):
+            job = getattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        try:
+            self.star_canvas.pack_forget()
+            self.star_canvas.delete("all")
+        except tk.TclError:
+            pass
+        try:
+            self.fx_canvas.delete("all")
+            self.fx_canvas.place_forget()
+        except tk.TclError:
+            pass
+        self._fx_sparks = []
+        self._ensure_text_frames()
+        if intro_active and self._star_intro_result is not None:
+            self._build_name_for(self._star_intro_result)
+            self._begin_fly_in()
+
+    def _build_name_for(self, result):
+        self._cancel_name_build()
+        tier = TIERS[result["tier"]]
+        self._name_shake_amp = min(8, 2 + result["tier"])
+        self._name_shake_delay = 22 + result["tier"] * 3
+        name = random.choice(LUCK_NAMES[tier["name"]])
+        self.name_label.place_configure(x=0, y=0)
+        self.name_label.configure(fg=self._result_accent)
+        if result["val"] < NAME_TWO:
+            self.name_label.configure(text=name)
+            self._jitter_name(2)
+            return
+        step = 2 if result["val"] < NAME_ONE else 1
+        self._name_target = name
+        self._name_pos = 0
+        self.name_label.configure(text="")
+        self._name_job = self.root.after(80, lambda: self._name_tick(step, tier))
+
+    def _name_tick(self, step, tier):
+        try:
+            self._name_pos = min(len(self._name_target), self._name_pos + step)
+            self.name_label.configure(text=self._name_target[:self._name_pos])
+            self._jitter_name(3)
+            self.name_label.configure(fg="#ffffff")
+            self.root.after(70, lambda: self._flash_name(self._result_accent))
+            if self._name_pos < len(self._name_target):
+                self._name_job = self.root.after(85, lambda: self._name_tick(step, tier))
+            else:
+                self._name_job = None
+        except tk.TclError:
+            return
+
+    def _flash_name(self, color):
+        try:
+            self.name_label.configure(fg=color)
+        except tk.TclError:
+            pass
+
+    def _jitter_name(self, steps):
+        try:
+            if steps <= 0:
+                self.name_label.place_configure(x=0, y=0)
+                return
+            amp = max(1, int(round(self._name_shake_amp)))
+            self.name_label.place_configure(
+                x=random.randint(-amp, amp),
+                y=random.randint(max(-amp // 2, -4), max(amp // 2, 1)))
+            self.root.after(self._name_shake_delay,
+                            lambda: self._jitter_name(steps - 1))
+        except tk.TclError:
+            return
+
+    def _cancel_name_build(self):
+        if self._name_job is not None:
+            try:
+                self.root.after_cancel(self._name_job)
+            except Exception:
+                pass
+            self._name_job = None
+
+    # -------------------------------------------------------------- particles
+    def _spawn_particles(self, tier):
+        self._stop_particles()
+        width = max(200, self.canvas.winfo_width())
+        height = max(120, self.canvas.winfo_height())
+        cx, cy = width / 2, height / 2
+        palette = list(self._result_palette)
+        if not palette:
+            if tier["kind"] == "solid":
+                palette = [tier["color"], "#ffffff"]
+            else:
+                palette = ["#ffffff", "#8fe6ff", "#ff8fd8"]
+
+        base = 30 + tier["fx"] * 24
+        count = int(base * random.uniform(0.9, 1.25))
+        self._particles = []
+        for _ in range(count):
+            angle = random.uniform(0, math.tau)
+            speed = random.uniform(40, 330)
+            kind = random.choices(("star", "dot", "streak"),
+                                  weights=(0.42, 0.33, 0.25))[0]
+            self._particles.append({
+                "x": cx, "y": cy,
+                "vx": math.cos(angle) * speed,
+                "vy": math.sin(angle) * speed - random.uniform(20, 80),
+                "r": random.uniform(1.6, 5.8),
+                "color": random.choice(palette),
+                "life": random.uniform(0.7, 1.4),
+                "age": 0.0,
+                "kind": kind,
+                "spin": random.uniform(0, math.tau),
+            })
+        self._last_particle = time.perf_counter()
+        self._particle_step()
+
+    def _particle_step(self):
+        try:
+            now = time.perf_counter()
+            dt = max(0.001, now - self._last_particle)
+            self._last_particle = now
+            self.canvas.delete("particle")
+            alive = []
+            for p in self._particles:
+                p["age"] += dt
+                if p["age"] >= p["life"]:
+                    continue
+                p["vy"] += 260 * dt
+                p["x"] += p["vx"] * dt
+                p["y"] += p["vy"] * dt
+                frac = 1 - p["age"] / p["life"]
+                radius = p["r"] * max(0.2, frac)
+                if p["kind"] == "streak":
+                    tail = 0.035
+                    self.canvas.create_line(
+                        p["x"], p["y"], p["x"] - p["vx"] * tail,
+                        p["y"] - p["vy"] * tail,
+                        fill=p["color"], width=max(1, int(radius * 0.8)),
+                        tags="particle")
+                elif p["kind"] == "star":
+                    p["spin"] += dt * 4.5
+                    pts = star_points(p["x"], p["y"], radius * 1.9,
+                                      radius * 0.62, p["spin"], points=4)
+                    self.canvas.create_polygon(
+                        *[c for pt in pts for c in pt],
+                        fill=p["color"], outline="", tags="particle")
+                else:
+                    self.canvas.create_oval(p["x"] - radius, p["y"] - radius,
+                                            p["x"] + radius, p["y"] + radius,
+                                            fill=p["color"], outline="", tags="particle")
+                alive.append(p)
+            self._particles = alive
+            if alive:
+                self._particle_job = self.root.after(30, self._particle_step)
+            else:
+                self._particle_job = None
+        except tk.TclError:
+            return
+
+    def _stop_particles(self):
+        if self._particle_job is not None:
+            try:
+                self.root.after_cancel(self._particle_job)
+            except Exception:
+                pass
+            self._particle_job = None
+        self._particles = []
+        self.canvas.delete("particle")
+
+    def _maybe_chime(self, tier_index):
+        if winsound is None or not self.state["sound"]:
+            return
+        now = time.time()
+        if tier_index >= 6 and now - self._last_chime > 4.0:
+            self._last_chime = now
+            try:
+                winsound.PlaySound("SystemAsterisk",
+                                   winsound.SND_ALIAS | winsound.SND_ASYNC)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------ upgrades ui
+    def _upgrade_cost(self, key, level):
+        spec = UPGRADES[key]
+        # A level this high is already far past the exponent cap. Short-circuit
+        # before int(level) can try to materialise a mile-long integer.
+        try:
+            if level > 1_000_000:
+                return Decimal(10) ** 1_000_000
+        except (ArithmeticError, TypeError, ValueError):
+            return Decimal(10) ** 1_000_000
+        # Use Decimal instead of float ** level so very high levels keep
+        # working instead of overflowing to infinity.
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 30
+                ctx.Emax = DECIMAL_EXP_LIMIT
+                ctx.Emin = -DECIMAL_EXP_LIMIT
+                cost = (Decimal(spec["base"])
+                        * (Decimal(str(spec["growth"])) ** int(level)))
+        except (InvalidOperation, OverflowError, ValueError, TypeError):
+            return Decimal(10) ** 1_000_000
+        return _number_result(cost.to_integral_value())
+
+    def _refresh_upgrade_cards(self):
+        lp = self.state["lp"]
+        for key in UPGRADE_ORDER:
+            spec = UPGRADES[key]
+            level = self.state["upgrades"][key]
+            ui = self.up_buttons[key]
+
+            if key == "luck":
+                info = f"Lv {level} · luck curve {self.luck_curve():.2f}"
+            elif key == "autoroll":
+                info = ("Bought · auto rolls every "
+                        f"{self._auto_interval():.1f}s") if level else "Buy once to unlock automatic rolls"
+            elif key == "autospeed":
+                if self.state["upgrades"]["autoroll"] == 0:
+                    info = "Requires Auto Roller"
+                else:
+                    info = f"Lv {level} · auto every {self._auto_interval():.1f}s"
+            elif key == "fastroll":
+                info = "Owned ✓ · toggle it in Settings" if level else "Buy once to unlock the FAST toggle"
+            elif key == "multi":
+                info = f"Lv {level} · {1 + level} result(s) per click"
+            elif key == "fortune":
+                info = f"Lv {level} · +{20 * level}% LP"
+            else:
+                info = f"Lv {level} · {2 * level}% crit chance"
+            ui["info"].configure(text=info)
+
+            if key == "autospeed" and self.state["upgrades"]["autoroll"] == 0:
+                ui["btn"].configure(text="🔒 Auto Roller first", state="disabled",
+                                    bg=PANEL2, fg=DIM, disabledforeground=DIM)
+                continue
+            if spec["max"] is not None and level >= spec["max"]:
+                ui["btn"].configure(text="OWNED ✓", state="disabled", bg=PANEL2,
+                                    fg=DIM, disabledforeground=DIM)
+                continue
+            cost = self._upgrade_cost(key, level)
+            affordable = lp >= cost
+            ui["btn"].configure(
+                text=f"Buy · {fmt_number(cost)} LP",
+                state="normal" if affordable else "disabled",
+                bg="#33427a" if affordable else PANEL2,
+                fg=TEXT if affordable else DIM,
+                activebackground="#445399",
+                disabledforeground=DIM,
+            )
+
+        can = self.state["total_lp"] >= REBIRTH_COST
+        need = max(0, REBIRTH_COST - self.state["total_lp"])
+        max_bulk = self._rebirths_available()
+        bonus = 50 * self.state["rebirths"]
+        self.rebirth_info.configure(
+            text=(f"Rebirths: {fmt_number(self.state['rebirths'])} · +{fmt_number(bonus)}% luck"
+                  f" · {fmt_number(need)} LP to go · bulk max {fmt_number(max_bulk)}"
+                  if not can else
+                  f"Rebirths: {fmt_number(self.state['rebirths'])} · READY"
+                  f" · bulk max {fmt_number(max_bulk)} · +{fmt_number(50 * (self.state['rebirths'] + 1))}% next")
+        )
+        self.rebirth_btn.configure(
+            state="normal" if can else "disabled",
+            bg="#5a3d78" if can else PANEL2,
+            fg=TEXT if can else DIM,
+            disabledforeground=DIM,
+        )
+        self.rebirth_bulk_btn.configure(
+            state="normal" if max_bulk >= 1 else "disabled",
+            bg="#4a3068" if max_bulk >= 1 else PANEL2,
+            fg=TEXT if max_bulk >= 1 else DIM,
+            disabledforeground=DIM,
+        )
+        self.rebirth_max_btn.configure(
+            state="normal" if max_bulk >= 2 else "disabled",
+            bg="#4a3068" if max_bulk >= 2 else PANEL2,
+            fg=TEXT if max_bulk >= 2 else DIM,
+            disabledforeground=DIM,
+        )
+
+    def buy_upgrade(self, key):
+        spec = UPGRADES[key]
+        level = self.state["upgrades"][key]
+        if key == "autospeed" and self.state["upgrades"]["autoroll"] == 0:
+            return
+        if spec["max"] is not None and level >= spec["max"]:
+            return
+        cost = self._upgrade_cost(key, level)
+        if self.state["lp"] < cost:
+            return
+        self.state["lp"] -= cost
+        self.state["upgrades"][key] = level + 1
+        if key == "autoroll":
+            self._last_auto = time.perf_counter()
+            self.state["auto_on"] = True
+        self._dirty = True
+        self._refresh_upgrade_cards()
+        self._refresh_stats()
+        self._update_lp_badges()
+        self._update_fast_button()
+        self._update_auto_button()
+        self.save_state()
+
+    def _rebirths_available(self):
+        """How many rebirths the current total LP can buy.
+
+        Returns a Decimal for absurd admin-set totals so we never try to build
+        an int with a billion digits just to show a bulk count.
+        """
+        total = self.state.get("total_lp", 0)
+        try:
+            if isinstance(total, Decimal):
+                if not total.is_finite() or total < REBIRTH_COST:
+                    return 0
+                # REBIRTH_COST is a power of ten, so a scaleb is both exact and
+                # cheap where Decimal // would demand impossible precision.
+                scaled = total.scaleb(-6)
+                if scaled.adjusted() < MAX_EXACT_DIGITS:
+                    return int(scaled)
+                return scaled.to_integral_value(rounding=ROUND_FLOOR)
+            if total < REBIRTH_COST:
+                return 0
+            return int(total) // REBIRTH_COST
+        except (ArithmeticError, OverflowError, TypeError, ValueError):
+            return 0
+
+    def do_rebirth(self):
+        self._perform_rebirth(1)
+
+    def do_rebirth_bulk(self, maximum=False):
+        available = self._rebirths_available()
+        if available <= 0:
+            messagebox.showinfo(
+                "Rebirth",
+                f"You need {fmt_number(REBIRTH_COST)} total LP for a rebirth.")
+            return
+        if maximum:
+            count = available
+        else:
+            try:
+                count = int(self.rebirth_bulk_entry.get().strip())
+            except (AttributeError, ValueError):
+                messagebox.showinfo("Rebirth", "Enter a whole number of rebirths.")
+                return
+            if count <= 0:
+                return
+            count = min(count, available)
+        self._perform_rebirth(count)
+
+    def _perform_rebirth(self, count):
+        available = self._rebirths_available()
+        if available <= 0:
+            return
+        count = max(1, min(count, available))
+        cost = REBIRTH_COST * count
+        new_total = self.state["rebirths"] + count
+        if not messagebox.askyesno(
+            "Rebirth",
+            f"Spend {fmt_number(cost)} total LP for {fmt_number(count)} rebirth(s)?\n\n"
+            f"+{fmt_number(50 * count)}% permanent luck now, "
+            f"+{fmt_number(50 * new_total)}% total.\n\n"
+            "Your Index, best roll, name and leaderboard are kept.",
+        ):
+            return
+        self.state["total_lp"] -= cost
+        if self.state["total_lp"] < 0:
+            self.state["total_lp"] = 0
+        self.state["rebirths"] = new_total
+        self.state["lp"] = 0
+        self.state["rolls"] = 0
+        self.state["upgrades"] = {k: 0 for k in UPGRADES}
+        self.state["auto_on"] = False
+        self.earn_window.clear()
+        self.feed.clear()
+        self._render_feed()
+        self._dirty = True
+        self.save_state()
+        self._refresh_all()
+        messagebox.showinfo(
+            "Rebirth",
+            f"Reborn ×{fmt_number(count)}! Permanent luck bonus: "
+            f"+{fmt_number(50 * new_total)}% 🍀")
+
+    # -------------------------------------------------------------- index ui
+    def _tier_range_text(self, tier):
+        if tier["hi"] == math.inf:
+            return f"1 in {fmt_number(tier['lo'])}+  (the endless tier)"
+        return f"1 in {fmt_number(tier['lo'])} – {fmt_number(tier['hi'])}"
+
+    def _refresh_index(self):
+        found = 0
+        total = len(TIERS)
+        for tier in TIERS:
+            cell = self.index_cells[tier["name"]]
+            data = self.state["index"][tier["name"]]
+            if data["count"] > 0:
+                found += 1
+                cell["frame"].configure(highlightbackground=self._display_color(tier))
+                cell["name"].configure(text=tier["name"], fg=tier["name_color"])
+                cell["odds"].configure(text=self._tier_range_text(tier), fg=MUTED)
+                cell["info"].configure(
+                    text=f"Rolled ×{fmt_number(data['count'])}   ·   Best 1 in {fmt_number(data['best'])}",
+                    fg=TEXT)
+            else:
+                cell["frame"].configure(highlightbackground=PANEL2)
+                cell["name"].configure(text="???", fg=DIM)
+                cell["odds"].configure(text="Keep rolling to discover this tier.", fg=DIM)
+                cell["info"].configure(text="", fg=MUTED)
+        self.index_head.configure(
+            text=f"📖 Discovered {found}/{total}  ({int(found / total * 100)}%)")
+
+    def _wipe_progress(self):
+        """Erase every bit of progress while keeping identity and settings."""
+        kept_name = public_safe_name(self.state.get("username", "Player"))
+        kept_owner = (str(self.state.get("public_owner") or "")
+                      or new_public_owner())
+        kept_public = bool(self.state.get("public_on", True))
+        kept_sound = bool(self.state.get("sound", True))
+        kept_star = bool(self.state.get("star_spin", True))
+        kept_color = str(self.state.get("color_mode", "random"))
+        if kept_color not in ("random", "tier", "rainbow"):
+            kept_color = "random"
+        published_key = str(self.state.get("public_key")
+                            or self.state.get("public_name") or "")
+        # Stop every animation before wiping state, otherwise a cutscene or
+        # star intro that is mid-flight would reveal the old result afterwards.
+        for attr in ("_scene_job", "_star_job", "_star_intro_job", "_color_job",
+                     "_particle_job", "_fly_job", "_shake_job", "_name_job"):
+            job = getattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        self._scene_data = None
+        self._scene_active = False
+        self._star_intro_result = None
+        self._particles = []
+        self.canvas.delete("particle")
+        self.state = default_state()
+        self.state["username"] = kept_name
+        self.state["public_owner"] = kept_owner
+        self.state["public_season"] = season_index()
+        self.state["public_on"] = kept_public
+        self.state["sound"] = kept_sound
+        self.state["star_spin"] = kept_star
+        self.state["color_mode"] = kept_color
+        self.state["last_reset_epoch"] = int(time.time())
+        self._public_dirty = False
+        self._public_name_conflict = False
+        self._public_loaded = False
+        self._public_error = ""
+        self._public_publish_error = ""
+        self._pending_public_delete = ""
+        self.feed.clear()
+        self._render_feed()
+        self.earn_window.clear()
+        self._has_result = False
+        self._last_result = None
+        self._force_next = None
+        self.roll_btn.configure(state="normal", text="🎲  ROLL")
+        self.canvas.delete("boom")
+        self._hide_star()
+        self._cancel_name_build()
+        self._reset_text_offset()
+        self.name_label.configure(text="")
+        self.result_overlay.place_forget()
+        self._draw_idle_scene()
+        self._dirty = True
+        self.save_state()
+        self._refresh_all()
+        if published_key:
+            self._public_delete_async(published_key)
+        if self._public_available():
+            self.root.after(900, lambda: self._request_public_board(force=True))
+
+    def reset_save(self):
+        if not messagebox.askyesno(
+            "Reset save",
+            "Erase EVERYTHING — LP, upgrades, rebirths, index, leaderboard and stats?\n\nThis cannot be undone.",
+        ):
+            return
+        self._wipe_progress()
+
+    def owner_force_reset(self):
+        """Owner-only reset. Wipes all progress but never the player name."""
+        if not self._owner_unlocked:
+            return
+        name = self.state.get("username", "Player")
+        if not messagebox.askyesno(
+            "Owner force reset",
+            f"Return the entire save to square zero?\n\n"
+            f"Player name kept: {name}\n"
+            "LP, upgrades, rebirths, index, rolls, best and personal "
+            "leaderboard are erased. Your world-board entry is removed.\n\n"
+            "This cannot be undone.",
+            parent=self._admin_win or self.root,
+        ):
+            return
+        self._wipe_progress()
+        self._admin_refresh_status()
+
+    def _refresh_all(self):
+        self._refresh_stats()
+        self._refresh_upgrade_cards()
+        self._refresh_index()
+        self._refresh_leaderboard()
+        self._refresh_username_ui()
+        self._update_lp_badges()
+        self._update_fast_button()
+        self._update_auto_button()
+        self._update_settings_buttons()
+
+    # ------------------------------------------------------------------ admin
+    def _prompt_owner_password(self):
+        """Ask for the local owner password and unlock admin on success."""
+        path = self._owner_password_path or OWNER_PASSWORD_PATH
+        if not read_owner_password(path):
+            self._owner_password = ensure_owner_password(path)
+        if not read_owner_password(path):
+            messagebox.showerror(
+                "Owner password",
+                "The owner password file could not be created or read:\n\n"
+                f"{path}\n\nCheck that the game folder is writable.",
+                parent=self.root,
+            )
+            return False
+        candidate = simpledialog.askstring(
+            "🔐 Owner password",
+            "Enter the owner password.\n\n"
+            f"It is stored in:\n{path}",
+            show="*", parent=self.root,
+        )
+        if candidate is None:
+            return False
+        if not owner_password_matches(candidate, path):
+            messagebox.showerror(
+                "Wrong password",
+                "That owner password is not correct.",
+                parent=self.root,
+            )
+            return False
+        self._owner_password = read_owner_password(path)
+        self._owner_unlocked = True
+        return True
+
+    def close_admin(self):
+        self._owner_unlocked = False
+        if self._admin_win is not None:
+            try:
+                self._admin_win.destroy()
+            except tk.TclError:
+                pass
+            self._admin_win = None
+
+    def open_admin(self, event=None):
+        if not self._owner_unlocked and not self._prompt_owner_password():
+            return
+        if self._admin_win is not None and self._admin_win.winfo_exists():
+            self._admin_win.lift()
+            self._admin_win.focus_force()
+            return
+        win = tk.Toplevel(self.root)
+        self._admin_win = win
+        win.title("🛠 Owner & Admin Panel")
+        win.configure(bg="#120d1c")
+        win.geometry("560x700")
+        win.minsize(520, 520)
+        win.transient(self.root)
+
+        tk.Label(win, text="🛠 ADMIN PANEL", font=("Segoe UI", 15, "bold"),
+                 bg="#120d1c", fg="#ffb3f0").pack(pady=(14, 2))
+        tk.Label(win,
+                 text=("Ctrl+Shift+A opens this window. Stat cheats disqualify "
+                       "this save from the leaderboard."),
+                 font=("Segoe UI", 9), bg="#120d1c", fg=MUTED,
+                 wraplength=500, justify="center").pack(pady=(0, 6))
+
+        self.admin_status = tk.Label(win, text="", font=("Segoe UI", 9, "bold"),
+                                     bg="#120d1c", fg=ACCENT, wraplength=510,
+                                     justify="center")
+        self.admin_status.pack(pady=(0, 8))
+
+        wrap = tk.Frame(win, bg="#120d1c")
+        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        canvas = tk.Canvas(wrap, bg="#120d1c", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+        body = tk.Frame(canvas, bg="#120d1c")
+        body_id = canvas.create_window((0, 0), window=body, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        body.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind(
+            "<Configure>",
+            lambda e: canvas.itemconfigure(body_id, width=e.width))
+        win.bind(
+            "<MouseWheel>",
+            lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
+
+        def btn(parent, text, cmd, width=10):
+            return tk.Button(parent, text=text, font=("Segoe UI", 9, "bold"), bd=0,
+                             padx=8, pady=6, bg="#3a2b52", fg=TEXT, cursor="hand2",
+                             activebackground="#4d3a6e", activeforeground=TEXT,
+                             command=cmd, width=width)
+
+        def section(text):
+            tk.Label(body, text=text, font=("Segoe UI", 9, "bold"),
+                     bg="#120d1c", fg="#ff8fd8", anchor="w").pack(
+                fill="x", pady=(10, 2))
+
+        def field_row(label, attr, button_text, command, default=""):
+            row = tk.Frame(body, bg="#120d1c")
+            row.pack(fill="x", pady=(2, 2))
+            tk.Label(row, text=label, font=("Segoe UI", 9),
+                     bg="#120d1c", fg=MUTED, width=12, anchor="w").pack(side="left")
+            entry = tk.Entry(row, font=("Segoe UI", 10), bg=PANEL, fg=TEXT,
+                             insertbackground=TEXT, bd=0, relief="flat")
+            entry.pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
+            if default:
+                entry.insert(0, default)
+            setattr(self, attr, entry)
+            btn(row, button_text, command, 13).pack(side="left")
+            return entry
+
+        section("LUCK POINTS")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(2, 2))
+        for amount, label in ((1_000, "+1K"), (1_000_000, "+1M"),
+                              (1_000_000_000, "+1B"), (10 ** 12, "+1T")):
+            btn(row, label, lambda a=amount: self.admin_lp(a), 8).pack(
+                side="left", padx=(0, 5))
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(2, 2))
+        for amount, label in ((10 ** 100, "+1e100"), (10 ** 1_000, "+1e1K")):
+            btn(row, label, lambda a=amount: self.admin_lp(a), 10).pack(
+                side="left", padx=(0, 5))
+        field_row("Set LP", "admin_lp_entry", "SET", self.admin_set_lp)
+        field_row("Set total LP", "admin_total_entry", "SET", self.admin_set_total_lp)
+
+        section("LUCK & STATS")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(2, 2))
+        btn(row, "+1 Luck Lv", lambda: self.admin_luck(1), 10).pack(
+            side="left", padx=(0, 5))
+        btn(row, "+10 Luck", lambda: self.admin_luck(10), 9).pack(
+            side="left", padx=(0, 5))
+        btn(row, "+100 Luck", lambda: self.admin_luck(100), 10).pack(side="left")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(2, 2))
+        btn(row, "+1 Rebirth", lambda: self.admin_rebirth(1), 10).pack(
+            side="left", padx=(0, 5))
+        btn(row, "+10 Rebirth", lambda: self.admin_rebirth(10), 10).pack(
+            side="left", padx=(0, 5))
+        btn(row, "+100 Rebirth", lambda: self.admin_rebirth(100), 11).pack(side="left")
+        field_row("Set luck Lv", "admin_luck_entry", "SET", self.admin_set_luck)
+        field_row("Set rebirths", "admin_rebirth_entry", "SET", self.admin_set_rebirths)
+        field_row("Set rolls", "admin_rolls_entry", "SET", self.admin_set_rolls)
+        field_row("Set best roll", "admin_best_entry", "SET", self.admin_set_best)
+        field_row("All upgrades", "admin_upgrades_entry", "SET",
+                  self.admin_set_all_upgrades)
+        btn(body, "Unlock Fast + Auto", self.admin_unlock, 26).pack(
+            fill="x", pady=(5, 2))
+        btn(body, "DISCOVER ALL TIERS", self.admin_discover_all, 26).pack(
+            fill="x", pady=(2, 2))
+
+        section("PLAYER & LEADERBOARD")
+        field_row("Name", "admin_name_entry", "SAVE", self.admin_set_username,
+                  self.state.get("username", "Player"))
+        btn(body, "CLEAR LEADERBOARD", self.admin_clear_leaderboard, 26).pack(
+            fill="x", pady=(3, 2))
+
+        section("WORLD BOARD & SEASON")
+        tk.Label(body, text=season_banner(), font=("Segoe UI", 8, "bold"),
+                 bg="#120d1c", fg=ACCENT, anchor="w").pack(fill="x")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(3, 2))
+        btn(row, "REFRESH", self.admin_refresh_world, 8).pack(
+            side="left", padx=(0, 5))
+        btn(row, "PUBLIC ON/OFF", self.admin_toggle_public, 13).pack(
+            side="left", padx=(0, 5))
+        btn(row, "REMOVE MY ENTRY", self.admin_remove_world_entry, 15).pack(
+            side="left")
+        btn(body, "REPUBLISH BEST", self.admin_republish_best, 26).pack(
+            fill="x", pady=(2, 2))
+
+        section("TOOLS")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(2, 2))
+        btn(row, "SAVE NOW", self.admin_save_now, 11).pack(
+            side="left", padx=(0, 5))
+        btn(row, "BACKUP SAVE", self.admin_backup_save, 12).pack(
+            side="left", padx=(0, 5))
+        btn(row, "OPEN FOLDER", self.admin_open_folder, 12).pack(side="left")
+        btn(body, "CLEAR RECENT FEED", self.admin_clear_feed, 26).pack(
+            fill="x", pady=(2, 2))
+
+        section("FORCE NEXT ROLL")
+        tk.Label(body, text="Accepts 22000000000000000000, 22Qi, 1.5Qa or 1e10000",
+                 font=("Segoe UI", 8), bg="#120d1c", fg=MUTED,
+                 anchor="w").pack(fill="x")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(3, 3))
+        self.admin_force_entry = tk.Entry(row, font=("Segoe UI", 10), bg=PANEL,
+                                          fg=TEXT, insertbackground=TEXT,
+                                          width=16, bd=0, relief="flat")
+        self.admin_force_entry.pack(side="left", fill="x", expand=True,
+                                    ipady=5, padx=(0, 6))
+        btn(row, "FORCE", self.admin_force, 9).pack(side="left", padx=(0, 5))
+        btn(row, "CLEAR", self.admin_clear_force, 9).pack(side="left")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(0, 3))
+        for exponent, label in ((12, "1e12"), (100, "1e100"),
+                                (1_000, "1e1K"), (10_000, "1e10K")):
+            btn(row, label,
+                lambda power=exponent: self.admin_force_preset(power), 7).pack(
+                side="left", padx=(0, 5))
+
+        btn(body, "MAX ALL UPGRADES", self.admin_max_all, 26).pack(
+            fill="x", pady=(16, 5))
+
+        section("OWNER")
+        tk.Label(
+            body,
+            text=("Password file:\n" + str(self._owner_password_path or
+                                            OWNER_PASSWORD_PATH)),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480,
+        ).pack(fill="x")
+        row = tk.Frame(body, bg="#120d1c")
+        row.pack(fill="x", pady=(4, 2))
+        btn(row, "COPY PASSWORD", self.admin_copy_password, 14).pack(
+            side="left", padx=(0, 5))
+        btn(row, "NEW PASSWORD", self.admin_new_password, 14).pack(side="left")
+        force = tk.Button(
+            body, text="☠ OWNER FORCE RESET (KEEP NAME)",
+            font=("Segoe UI", 10, "bold"), bd=0, padx=10, pady=9,
+            bg="#7a1f32", fg="#ffd9e2", cursor="hand2",
+            activebackground="#a12b45", activeforeground="#ffffff",
+            command=self.owner_force_reset,
+        )
+        force.pack(fill="x", pady=(5, 4))
+        tk.Label(
+            body,
+            text=("Returns LP, upgrades, rebirths, index, rolls, best and the "
+                  "personal board to zero. The player name is kept."),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480,
+        ).pack(fill="x", pady=(0, 4))
+
+        btn(body, "CLOSE", self.close_admin, 26).pack(fill="x", pady=(8, 8))
+
+        win.protocol("WM_DELETE_WINDOW", self.close_admin)
+        self._admin_refresh_status()
+
+    def _admin_refresh_status(self):
+        if self._admin_win is None:
+            return
+        try:
+            if not self._admin_win.winfo_exists():
+                return
+            forced = (fmt_number(self._force_next)
+                      if self._force_next is not None else "random")
+            flag = "  ·  🚫 DISQUALIFIED" if self.state.get("admin_used") else ""
+            self.admin_status.configure(
+                text=(f"LP {fmt_number(self.state['lp'])}   ·   luck curve "
+                      f"{self.luck_curve():.2f}   ·   rebirths "
+                      f"{fmt_number(self.state['rebirths'])}   ·   next roll: "
+                      f"{forced}{flag}"))
+        except tk.TclError:
+            pass
+
+    def _admin_apply(self, disqualify=True):
+        if disqualify:
+            if not self.state.get("admin_used"):
+                key = (self.state.get("public_key")
+                       or self.state.get("public_name") or "")
+                if key:
+                    self._public_delete_async(key)
+                self.state["public_best"] = 0
+                self.state["public_name"] = ""
+                self.state["public_key"] = ""
+                self._public_name_conflict = False
+                self._public_dirty = False
+            self.state["admin_used"] = True
+        self._dirty = True
+        self._refresh_all()
+        self._admin_refresh_status()
+        self.save_state()
+
+    def _admin_entry_number(self, entry, label="number"):
+        try:
+            return parse_number(entry.get())
+        except (AttributeError, ValueError):
+            messagebox.showinfo(
+                "Admin", f"Enter a whole {label}, e.g. 1500000, 1.5M or 22Qi.")
+            return None
+
+    def admin_lp(self, amount):
+        self.state["lp"] += int(amount)
+        self._admin_apply()
+
+    def admin_set_lp(self):
+        value = self._admin_entry_number(self.admin_lp_entry, "LP amount")
+        if value is None:
+            return
+        self.state["lp"] = max(0, value)
+        self._admin_apply()
+
+    def admin_set_total_lp(self):
+        value = self._admin_entry_number(self.admin_total_entry, "total LP amount")
+        if value is None:
+            return
+        self.state["total_lp"] = max(0, value)
+        self._admin_apply()
+
+    def admin_luck(self, amount):
+        self.state["upgrades"]["luck"] += int(amount)
+        self._admin_apply()
+
+    def admin_set_luck(self):
+        value = self._admin_entry_number(self.admin_luck_entry, "luck level")
+        if value is None:
+            return
+        self.state["upgrades"]["luck"] = max(0, value)
+        self._admin_apply()
+
+    def admin_rebirth(self, amount):
+        self.state["rebirths"] += int(amount)
+        self._admin_apply()
+
+    def admin_set_rebirths(self):
+        value = self._admin_entry_number(self.admin_rebirth_entry, "rebirth count")
+        if value is None:
+            return
+        self.state["rebirths"] = max(0, value)
+        self._admin_apply()
+
+    def admin_set_rolls(self):
+        value = self._admin_entry_number(self.admin_rolls_entry, "roll count")
+        if value is None:
+            return
+        self.state["rolls"] = max(0, value)
+        self._admin_apply()
+
+    def admin_set_best(self):
+        value = self._admin_entry_number(self.admin_best_entry, "best roll")
+        if value is None:
+            return
+        self.state["best"] = max(0, value)
+        self._admin_apply()
+
+    def admin_set_username(self):
+        try:
+            raw = self.admin_name_entry.get()
+        except (AttributeError, tk.TclError):
+            return
+        name = public_safe_name(raw)
+        old_name = self.state.get("username", "Player")
+        if name != old_name:
+            if self._public_name_is_taken(name):
+                messagebox.showerror(
+                    "Name already taken",
+                    f"“{name}” is already on the world leaderboard.\n\n"
+                    "Choose a unique player name.",
+                    parent=self._admin_win or self.root,
+                )
+                return
+            published_key = (self.state.get("public_key")
+                             or self.state.get("public_name") or "")
+            if published_key:
+                self._public_delete_async(published_key)
+            self.state["public_best"] = 0
+            self.state["public_name"] = ""
+            self.state["public_key"] = ""
+            self._public_name_conflict = False
+            self._public_mark_dirty()
+        self.state["username"] = name
+        self._admin_apply(disqualify=False)
+
+    def admin_clear_leaderboard(self):
+        self.state["leaderboard"] = []
+        self._admin_apply(disqualify=False)
+
+    def admin_set_all_upgrades(self):
+        value = self._admin_entry_number(self.admin_upgrades_entry,
+                                         "upgrade level")
+        if value is None:
+            return
+        value = max(0, int(value))
+        for key in UPGRADE_ORDER:
+            cap = UPGRADES[key].get("max")
+            self.state["upgrades"][key] = (value if cap is None
+                                           else min(value, int(cap)))
+        self._admin_apply()
+
+    def admin_discover_all(self):
+        for tier in TIERS:
+            cell = self.state["index"].setdefault(
+                tier["name"], {"count": 0, "best": 0})
+            cell["count"] = max(1, _coerce_int(cell.get("count", 0)))
+            best = _coerce_number(cell.get("best", 0))
+            cell["best"] = max(best, tier["lo"])
+        self._admin_apply()
+
+    def admin_clear_feed(self):
+        self.feed.clear()
+        self._render_feed()
+        self._dirty = True
+        self.save_state()
+        self._admin_refresh_status()
+
+    def admin_toggle_public(self):
+        self.state["public_on"] = not bool(self.state.get("public_on", True))
+        if self.state["public_on"]:
+            self._public_mark_dirty()
+            self._request_public_board(force=True)
+        else:
+            self._public_dirty = False
+        self._admin_apply(disqualify=False)
+
+    def admin_remove_world_entry(self):
+        key = str(self.state.get("public_key")
+                  or self.state.get("public_name") or "")
+        if key:
+            self._public_delete_async(key)
+        self.state["public_best"] = 0
+        self.state["public_name"] = ""
+        self.state["public_key"] = ""
+        self.state["public_on"] = False
+        self._public_name_conflict = False
+        self._public_dirty = False
+        self._public_publish_error = ""
+        self._admin_apply(disqualify=False)
+
+    def admin_republish_best(self):
+        if self.state.get("admin_used"):
+            messagebox.showinfo(
+                "World board",
+                "This save is disqualified because admin cheats were used.\n\n"
+                "Use a clean save to appear on the world board.",
+                parent=self._admin_win or self.root)
+            return
+        if _coerce_number(self.state.get("best", 0)) <= 0:
+            messagebox.showinfo(
+                "World board",
+                "Roll at least once before publishing.",
+                parent=self._admin_win or self.root)
+            return
+        old_key = str(self.state.get("public_key")
+                      or self.state.get("public_name") or "")
+        if old_key:
+            self._public_delete_async(old_key)
+        self.state["public_on"] = True
+        self.state["public_best"] = 0
+        self.state["public_name"] = ""
+        self.state["public_key"] = ""
+        self._public_name_conflict = False
+        self._public_dirty = True
+        self._public_last_fetch = 0.0
+        self._request_public_board(force=True)
+        self._admin_apply(disqualify=False)
+
+    def admin_refresh_board(self):
+        self._public_last_fetch = 0.0
+        self._request_public_board(force=True)
+        self._admin_refresh_status()
+
+    def admin_refresh_world(self):
+        self.admin_refresh_board()
+
+    def admin_save_now(self):
+        self.save_state()
+        self._admin_refresh_status()
+
+    def admin_backup_save(self):
+        folder = os.path.dirname(os.path.abspath(SAVE_PATH))
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = os.path.join(folder, f"roll_for_luck_save_backup_{stamp}.json")
+        try:
+            with open(SAVE_PATH, "rb") as src:
+                payload = src.read()
+            with open(target, "wb") as dst:
+                dst.write(payload)
+        except OSError as exc:
+            messagebox.showerror("Backup save", str(exc)[:300],
+                                 parent=self._admin_win or self.root)
+            return
+        messagebox.showinfo("Backup save",
+                            "Backup created:\n\n" + target,
+                            parent=self._admin_win or self.root)
+
+    def admin_open_folder(self):
+        folder = os.path.dirname(os.path.abspath(SAVE_PATH))
+        try:
+            if os.name == "nt":
+                os.startfile(folder)
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception as exc:
+            messagebox.showerror("Save folder", str(exc)[:300],
+                                 parent=self._admin_win or self.root)
+
+    def admin_copy_password(self):
+        path = self._owner_password_path or OWNER_PASSWORD_PATH
+        password = read_owner_password(path)
+        if not password:
+            messagebox.showerror(
+                "Owner password",
+                "No password file could be read:\n\n" + str(path),
+                parent=self._admin_win or self.root)
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(password)
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
+        messagebox.showinfo(
+            "Owner password",
+            "The owner password was copied to the clipboard.\n\n"
+            f"File:\n{path}",
+            parent=self._admin_win or self.root)
+
+    def admin_new_password(self):
+        if not self._owner_unlocked:
+            return
+        path = self._owner_password_path or OWNER_PASSWORD_PATH
+        if not messagebox.askyesno(
+                "New owner password",
+                "Replace the owner password with a new strong password?\n\n"
+                "The old password will stop working immediately.",
+                parent=self._admin_win or self.root):
+            return
+        password = generate_owner_password()
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# Roll for Luck - owner password\n")
+                f.write("# Keep this file private. Press Ctrl+Shift+A in the game\n")
+                f.write("# and paste the line below when it asks for the password.\n")
+                f.write(password + "\n")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except OSError as exc:
+            messagebox.showerror("Owner password", str(exc)[:300],
+                                 parent=self._admin_win or self.root)
+            return
+        self._owner_password = password
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(password)
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
+        messagebox.showinfo(
+            "Owner password changed",
+            "A new strong password was saved and copied to the clipboard.\n\n"
+            f"File:\n{path}",
+            parent=self._admin_win or self.root)
+
+    def admin_unlock(self):
+        self.state["upgrades"]["fastroll"] = 1
+        self.state["upgrades"]["autoroll"] = 1
+        self.state["upgrades"]["autospeed"] = max(5, self.state["upgrades"]["autospeed"])
+        self.state["auto_on"] = True
+        self._admin_apply()
+
+    def admin_max_all(self):
+        for key in UPGRADE_ORDER:
+            spec = UPGRADES[key]
+            if spec["max"] is not None:
+                self.state["upgrades"][key] = spec["max"]
+            else:
+                self.state["upgrades"][key] = max(15, self.state["upgrades"][key])
+        self._admin_apply()
+
+    def admin_force(self):
+        try:
+            value = parse_number(self.admin_force_entry.get())
+        except ValueError:
+            messagebox.showinfo(
+                "Admin", "Enter a whole number, e.g. 22000000000000000000 or 22Qi.")
+            return
+        self._force_next = max(1, value)
+        self._admin_apply()
+
+    def admin_force_preset(self, exponent):
+        try:
+            self._force_next = parse_number(f"1e{exponent}")
+        except ValueError:
+            return
+        self._admin_apply()
+
+    def admin_clear_force(self):
+        self._force_next = None
+        self._admin_refresh_status()
+
+    # ---------------------------------------------------------------- looping
+    def toggle_fast(self):
+        if self.state["upgrades"]["fastroll"] <= 0:
+            messagebox.showinfo(
+                "Fast Roll locked",
+                "Buy the ⚡ Fast Roll upgrade in the Upgrades tab to unlock fast rolls.",
+            )
+            return
+        self.state["fast"] = not self.state["fast"]
+        self._dirty = True
+        self._update_fast_button()
+        self._update_settings_buttons()
+
+    def _update_fast_button(self):
+        unlocked = self.state["upgrades"]["fastroll"] > 0
+        on = unlocked and self.state["fast"]
+        if not unlocked:
+            self.fast_btn.configure(text="🔒 FAST", fg=DIM, bg=PANEL)
+        else:
+            self.fast_btn.configure(
+                text="⚡ FAST: ON" if on else "⚡ FAST: OFF",
+                fg=ACCENT if on else MUTED,
+                bg="#2c2f1e" if on else PANEL,
+            )
+
+    def toggle_auto(self):
+        if self.state["upgrades"]["autoroll"] <= 0:
+            messagebox.showinfo(
+                "Auto Roller locked",
+                "Buy the ⚡ Auto Roller upgrade in the Upgrades tab to unlock auto rolls.",
+            )
+            return
+        self.state["auto_on"] = not self.state["auto_on"]
+        self._last_auto = time.perf_counter()
+        self._dirty = True
+        self._update_auto_button()
+
+    def _update_auto_button(self):
+        unlocked = self.state["upgrades"]["autoroll"] > 0
+        on = unlocked and self.state["auto_on"]
+        if not unlocked:
+            self.auto_btn.configure(text="🔒 AUTO", fg=DIM, bg=PANEL)
+        else:
+            self.auto_btn.configure(
+                text="⚡ AUTO: ON" if on else "⚡ AUTO: OFF",
+                fg=ACCENT if on else MUTED,
+                bg="#2c2f1e" if on else PANEL,
+            )
+
+    def _auto_tick(self):
+        try:
+            interval = self._auto_interval()
+            now = time.perf_counter()
+            if (interval is not None and self.state["auto_on"]
+                    and not self._scene_active
+                    and self._star_intro_job is None
+                    and now >= self._suppress_auto_until):
+                if now - self._last_auto >= interval:
+                    self._last_auto = now
+                    self._auto_roll()
+        except tk.TclError:
+            return
+        try:
+            self.root.after(150, self._auto_tick)
+        except tk.TclError:
+            pass
+
+    def _auto_roll(self):
+        count = 1 if self._force_next is not None else 1 + self.state["upgrades"]["multi"]
+        results = [self._roll_one() for _ in range(count)]
+        self._apply_results(results)
+        best = max(results, key=lambda r: (r["val"], r["crit"]))
+        fast_ready = self.state["fast"] and self.state["upgrades"]["fastroll"] > 0
+        if fast_ready:
+            self._reveal(best)
+        else:
+            self._start_scene(best, results)
+
+    def _tick(self):
+        try:
+            self._drain_net_queue()
+            self._refresh_stats()
+            self._update_lp_badges()
+            if self._chosen_tab == "upgrades":
+                self._refresh_upgrade_cards()
+            now = time.time()
+            self._public_tick(now)
+            if self._dirty and now - self._last_save > 1.5:
+                self.save_state()
+            self.root.after(400, self._tick)
+        except tk.TclError:
+            return
+
+    def on_close(self):
+        self.save_state()
+        self.root.destroy()
+
+
+def _relaunch_without_console():
+    """On Windows, restart under pythonw.exe so no console window stays open."""
+    if sys.platform != "win32" or os.environ.get("RFL_RELAUNCHED") == "1":
+        return False
+    if not sys.executable.lower().endswith("python.exe"):
+        return False
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    if not os.path.exists(pythonw):
+        return False
+    env = dict(os.environ)
+    env["RFL_RELAUNCHED"] = "1"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        subprocess.Popen([pythonw, os.path.abspath(__file__)], env=env,
+                         creationflags=flags, close_fds=True)
+    except OSError:
+        return False
+    return True
+
+
+def main():
+    if _relaunch_without_console():
+        return
+    root = tk.Tk()
+    RollForLuck(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
