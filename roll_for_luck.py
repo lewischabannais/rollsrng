@@ -3284,7 +3284,10 @@ class RollForLuck:
                      bg=PANEL, fg=MUTED, anchor="w", justify="left").pack(fill="x")
             right = tk.Frame(card, bg=PANEL)
             right.pack(side="right", padx=(10, 0))
-            value = int(self.state.get(key, 0))
+            default = {"music_volume": DEFAULT_MUSIC_VOLUME,
+                       "sfx_volume": DEFAULT_SFX_VOLUME}.get(key, 0)
+            value = max(0, min(100, _coerce_int(
+                self.state.get(key, default), default)))
             value_label = tk.Label(right, text=f"{value}%", width=4, anchor="e",
                                    font=("Segoe UI", 10, "bold"),
                                    bg=PANEL, fg=ACCENT)
