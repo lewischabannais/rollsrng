@@ -3674,15 +3674,21 @@ class RollForLuck:
                             self, "_cloud_hold_adopt", False))
                         if (record and isinstance(record.get("save"), dict)
                                 and revision > synced):
+                            admin_edit = bool(record.get("edited_by_admin"))
+                            reset_safe = (_coerce_int(
+                                record.get("reset_epoch", 0))
+                                >= _coerce_int(self.state.get(
+                                    "last_reset_epoch", 0)))
                             if hold:
                                 # After a reset, only accept a newer admin
                                 # edit that was made on top of that reset.
-                                adopt = bool(record.get("edited_by_admin")) and (
-                                    _coerce_int(record.get("reset_epoch", 0))
-                                    >= _coerce_int(self.state.get(
-                                        "last_reset_epoch", 0)))
-                            elif startup and (record.get("edited_by_admin")
-                                              or local_epoch <= synced):
+                                adopt = admin_edit and reset_safe
+                            elif admin_edit and reset_safe:
+                                # Admin edits take precedence even while the
+                                # player is running, so a periodic autosave
+                                # cannot silently overwrite them.
+                                adopt = True
+                            elif startup and local_epoch <= synced:
                                 adopt = True
                         if adopt:
                             self._apply_remote_cloud_save(record, revision)
