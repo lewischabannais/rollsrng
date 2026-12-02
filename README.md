@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.1** — a single-file dice clicker game for Windows, built with
+Version **0.1.1** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -45,6 +45,10 @@ player's full JSON save, edit or delete one, and reset every player at once.
 - Private cloud saves: full save JSONs sync automatically, are never shown on
   the public board, and can be viewed, edited, deleted or globally reset from
   the owner panel.
+- Automatic updates from GitHub with a built-in version check. Outdated copies
+  can still read the world board, but all world-leaderboard uploads are paused
+  until the update is installed. The game warns before downloading, keeps the
+  save untouched, and saves a `roll_for_luck.py.bak` backup.
 - Settings for public sharing, star animation, music/SFX volume, Fast mode, and
   more.
 
@@ -95,8 +99,10 @@ To upload the latest changes, run:
 .\publish.ps1
 ```
 
-The script tracks `roll_for_luck.py`, `README.md`, `.gitignore`, and itself.
-It refuses to publish the save file or the owner password. Every update is
+The script tracks `roll_for_luck.py`, `version.json`, `README.md`,
+`.gitignore`, and itself. It refuses to publish the save file or the owner
+password. Bump `GAME_VERSION` in the game and `version` in `version.json`
+together when publishing an update; the game reads the manifest from `main`. Every update is
 committed and pushed to the `main` branch. Routine updates only require Git and
 the saved Windows Git credential; GitHub CLI (`gh`) is needed only when the
 repository has to be created from scratch.

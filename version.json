@@ -1,0 +1,5 @@
+{
+  "version": "0.1.1",
+  "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
+  "notes": "Private cloud saves, global player reset, cloud save manager, and automatic updates."
+}

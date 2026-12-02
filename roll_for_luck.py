@@ -13,7 +13,9 @@ import math
 import os
 import queue
 import random
+import re
 import secrets
+import shutil
 import string
 import subprocess
 import sys
@@ -47,7 +49,85 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.1"
+GAME_VERSION = "0.1.1"
+
+# --- updates -----------------------------------------------------------------
+# The game checks this small manifest on GitHub. When a newer version exists,
+# world-leaderboard uploads are paused until the player updates, so old clients
+# cannot post scores with stale rules. The save file and settings are untouched.
+UPDATE_CHECK_ENABLED = True
+UPDATE_CHECK_SECONDS = 6 * 60 * 60
+UPDATE_CHECK_URL = (
+    "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/version.json"
+)
+UPDATE_SCRIPT_URL = (
+    "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py"
+)
+UPDATE_URL_PREFIX = (
+    "https://raw.githubusercontent.com/lewischabannais/rollsrng/"
+)
+
+
+def version_tuple(text):
+    """Turn 0.1.1 into a comparable tuple; missing parts count as zero."""
+    parts = [int(p) for p in re.findall(r"\d+", str(text or ""))[:4]]
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts)
+
+
+def version_is_newer(remote, local):
+    return version_tuple(remote) > version_tuple(local)
+
+
+def parse_update_manifest(payload):
+    """Validate a version.json payload and return a clean manifest."""
+    if not isinstance(payload, dict):
+        return None
+    version = str(payload.get("version", "") or "").strip()
+    if not re.fullmatch(r"\d+(?:\.\d+){0,3}", version):
+        return None
+    url = str(payload.get("script_url") or UPDATE_SCRIPT_URL).strip()
+    if not url.startswith(UPDATE_URL_PREFIX):
+        return None
+    notes = " ".join(str(payload.get("notes", "") or "").split())[:240]
+    return {"version": version, "script_url": url, "notes": notes}
+
+
+def validate_update_source(source, expected_version):
+    """Reject truncated or mismatched downloads before they can replace the game."""
+    if not isinstance(source, str) or len(source) < 50_000:
+        raise ValueError("the downloaded game file is too small")
+    if "\x00" in source:
+        raise ValueError("the downloaded game file is not text")
+    match = re.search(r'^GAME_VERSION\s*=\s*"([^"]+)"', source, re.MULTILINE)
+    if not match:
+        raise ValueError("the downloaded game file has no version marker")
+    if version_tuple(match.group(1)) != version_tuple(expected_version):
+        raise ValueError("the downloaded version does not match the manifest")
+    if "class RollForLuck" not in source or "if __name__" not in source:
+        raise ValueError("the downloaded game file looks incomplete")
+    compile(source, "<roll-for-luck-update>", "exec")
+    return True
+
+
+def install_update_source(source, target_path):
+    """Write an update next to the game, keep a backup, then swap it in."""
+    target_path = os.path.abspath(target_path)
+    folder = os.path.dirname(target_path)
+    temp_path = target_path + ".update"
+    backup_path = target_path + ".bak"
+    with open(temp_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(source)
+    try:
+        if os.path.exists(target_path):
+            shutil.copy2(target_path, backup_path)
+    except OSError:
+        pass
+    os.replace(temp_path, target_path)
+    if os.path.getsize(target_path) < 50_000:
+        raise OSError("the installed game file is too small")
+    return target_path
 
 REBIRTH_COST = 1_000_000
 
@@ -2463,6 +2543,21 @@ class RollForLuck:
         self._cloud_manager_path = ""
         self._applying_global_reset = False
 
+        # GitHub update checker. A stale client may still read the world board
+        # but cannot publish new scores until it updates.
+        self._update_checking = False
+        self._update_last_check = 0.0
+        self._update_required = False
+        self._update_info = {}
+        self._update_remote_version = ""
+        self._update_prompted = False
+        self._update_downloading = False
+        self._update_error = ""
+        self._update_gate_active = bool(
+            UPDATE_CHECK_ENABLED
+            and os.environ.get("RFL_DISABLE_UPDATE") != "1")
+        self._update_gate_until = time.time() + 12.0
+
         self._owner_unlocked = False
         self._owner_password = ensure_owner_password()
         self._owner_password_path = OWNER_PASSWORD_PATH
@@ -2559,6 +2654,8 @@ class RollForLuck:
             self.root.after(1500, lambda: self._request_public_board(force=True))
         if self._cloud_available():
             self.root.after(1100, lambda: self._request_cloud_self(startup=True))
+        if self._update_enabled():
+            self.root.after(300, self._request_update_check)
 
     # ------------------------------------------------------------------ save
     def load_state(self):
@@ -2619,6 +2716,24 @@ class RollForLuck:
 
         tabbar = tk.Frame(self.root, bg=BG)
         tabbar.pack(fill="x", padx=16, pady=(6, 0))
+        self.tabbar = tabbar
+
+        self.update_banner = tk.Frame(
+            self.root, bg="#3a2b10", highlightthickness=1,
+            highlightbackground="#ffd166")
+        self.update_banner_label = tk.Label(
+            self.update_banner, text="", font=("Segoe UI", 9, "bold"),
+            bg="#3a2b10", fg="#ffe1a3", anchor="w", justify="left")
+        self.update_banner_label.pack(
+            side="left", fill="x", expand=True, padx=(10, 6), pady=6)
+        self.update_banner_btn = tk.Button(
+            self.update_banner, text="UPDATE NOW",
+            font=("Segoe UI", 9, "bold"), bd=0, padx=10, pady=4,
+            bg="#ffd166", fg="#241a04", cursor="hand2",
+            activebackground="#ffe7a3", activeforeground="#241a04",
+            command=self._confirm_update)
+        self.update_banner_btn.pack(side="right", padx=(0, 8), pady=5)
+
         self.tab_buttons = {}
         for key, label in (("roll", "🎲 Roll"), ("upgrades", "🛒 Upgrades"),
                            ("index", "📖 Index"), ("leaderboard", "🏆 Leaders"),
@@ -2932,9 +3047,11 @@ class RollForLuck:
         self.lb_refresh_btn.pack(side="right", padx=(0, 5))
 
         self.lb_notice = tk.Frame(page, bg="#2a1620", padx=14, pady=12)
-        tk.Label(self.lb_notice, text="🚫 LEADERBOARD LOCKED",
-                 font=("Segoe UI", 12, "bold"), bg="#2a1620",
-                 fg="#ff8e9e", anchor="w").pack(fill="x")
+        self.lb_notice_title = tk.Label(
+            self.lb_notice, text="🚫 LEADERBOARD LOCKED",
+            font=("Segoe UI", 12, "bold"), bg="#2a1620",
+            fg="#ff8e9e", anchor="w")
+        self.lb_notice_title.pack(fill="x")
         self.lb_notice_text = tk.Label(
             self.lb_notice,
             text=("The admin panel was used on this save. New rolls are not "
@@ -3030,11 +3147,25 @@ class RollForLuck:
             self.lb_season.configure(text=season_banner())
 
         admin_used = bool(self.state.get("admin_used"))
+        update_required = bool(getattr(self, "_update_required", False))
         name = self.state.get("username", "Player")
         public_on = bool(self.state.get("public_on", True))
         self._refresh_lb_view_buttons()
 
-        if admin_used:
+        if update_required:
+            remote = getattr(self, "_update_remote_version", "") or "a newer"
+            if hasattr(self, "lb_notice_title"):
+                self.lb_notice_title.configure(
+                    text="⚠ UPDATE REQUIRED — UPLOADS PAUSED")
+            self.lb_notice_text.configure(
+                text=(f"Version {remote} is available. Your best rolls are "
+                      "not uploaded to the world board until you update. "
+                      "The live board is still readable below, and your save "
+                      "is safe.\nUse UPDATE NOW at the top or in Settings."))
+            self.lb_notice.pack(fill="x", pady=(0, 6), before=self.lb_board)
+            self.lb_user.configure(text=f"Playing as {name} · read only",
+                                   fg="#ffd166")
+        elif admin_used:
             if hasattr(self, "lb_notice_title"):
                 self.lb_notice_title.configure(text="🛡 WORLD BOARD — VIEW ONLY")
             self.lb_notice_text.configure(
@@ -3055,7 +3186,11 @@ class RollForLuck:
                       "is published automatically."))
             entries = self._unique_board_entries(
                 self._current_season_entries())
-            if self._public_name_conflict:
+            if update_required:
+                status = "⚠ Update required — world uploads are paused."
+                status_color = "#ffd166"
+                empty = "Update the game to publish scores again."
+            elif self._public_name_conflict:
                 status = ("⚠ That name is already taken — choose a unique "
                           "name in Settings.")
                 status_color = "#ff9fb0"
@@ -3169,10 +3304,12 @@ class RollForLuck:
         return bool(PUBLIC_BOARD_ENABLED)
 
     def _public_available(self):
-        """Publishing is gated by the public toggle and admin fairness."""
+        """Publishing is gated by sharing, fairness and the version check."""
         return (self._public_read_available()
                 and bool(self.state.get("public_on", True))
-                and not bool(self.state.get("admin_used")))
+                and not bool(self.state.get("admin_used"))
+                and not bool(getattr(self, "_update_required", False))
+                and self._update_gate_open())
 
     def _public_mark_dirty(self):
         if self._public_available():
@@ -3531,6 +3668,245 @@ class RollForLuck:
             # back, so it must be called even while _public_fetching is set.
             self._request_public_board()
 
+    # --------------------------------------------------------------- updates
+    def _update_enabled(self):
+        return (UPDATE_CHECK_ENABLED
+                and os.environ.get("RFL_DISABLE_UPDATE") != "1")
+
+    def _update_gate_open(self):
+        """Hold world uploads briefly until the startup version check answers."""
+        if not getattr(self, "_update_gate_active", False):
+            return True
+        if time.time() >= getattr(self, "_update_gate_until", 0.0):
+            return True
+        return False
+
+    def _update_tick(self, now):
+        if not self._update_enabled() or self._update_checking:
+            return
+        if now - self._update_last_check >= UPDATE_CHECK_SECONDS:
+            self._request_update_check()
+
+    def _request_update_check(self, force=False):
+        if not self._update_enabled() or self._update_checking:
+            return False
+        now = time.time()
+        if (not force and self._update_last_check
+                and now - self._update_last_check < UPDATE_CHECK_SECONDS):
+            return False
+        self._update_checking = True
+        self._update_last_check = now
+        self._update_error = ""
+        self._set_update_status(
+            "Checking GitHub for the latest version...", MUTED)
+        threading.Thread(target=self._update_check_worker,
+                         daemon=True).start()
+        return True
+
+    def _update_check_worker(self):
+        try:
+            url = f"{UPDATE_CHECK_URL}?t={int(time.time() * 1000)}"
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "RollForLuck/1.0",
+                              "Cache-Control": "no-cache"})
+            with urllib.request.urlopen(req, timeout=12) as response:
+                payload = json.loads(response.read(64_000).decode("utf-8"))
+            manifest = parse_update_manifest(payload)
+            if not manifest:
+                raise RuntimeError("the update manifest is invalid")
+            self._net_queue.put(("update_check", manifest, ""))
+        except Exception as exc:
+            self._net_queue.put((
+                "update_check", None, " ".join(str(exc).split())[:160]))
+
+    def _manual_update_check(self):
+        if self._update_downloading:
+            return
+        if self._update_required:
+            self._confirm_update()
+            return
+        if not self._request_update_check(force=True):
+            if self._update_checking:
+                self._set_update_status(
+                    "Already checking GitHub...", MUTED)
+        else:
+            self._set_update_status(
+                "Checking GitHub for the latest version...", MUTED)
+
+    def _set_update_status(self, text, color=MUTED):
+        if hasattr(self, "update_settings_label"):
+            try:
+                self.update_settings_label.configure(text=text, fg=color)
+            except tk.TclError:
+                pass
+        if not hasattr(self, "update_settings_btn"):
+            return
+        try:
+            if self._update_downloading:
+                self.update_settings_btn.configure(
+                    text="INSTALLING...", state="disabled",
+                    bg="#5a4a1f", fg="#ffe1a3")
+            elif self._update_required:
+                self.update_settings_btn.configure(
+                    text="UPDATE NOW", state="normal",
+                    bg="#ffd166", fg="#241a04",
+                    activebackground="#ffe7a3")
+            else:
+                self.update_settings_btn.configure(
+                    text="CHECK NOW", state="normal",
+                    bg="#33427a", fg=TEXT,
+                    activebackground="#475a9c")
+        except tk.TclError:
+            pass
+
+    def _show_update_banner(self):
+        if not hasattr(self, "update_banner"):
+            return
+        remote = self._update_remote_version or "a newer version"
+        try:
+            if self._update_downloading:
+                text = f"Installing {remote} — the game will restart."
+                self.update_banner_btn.configure(
+                    text="INSTALLING", state="disabled")
+            else:
+                text = (f"⚠ Update {remote} is required — world leaderboard "
+                        "uploads are paused. Your save is safe.")
+                self.update_banner_btn.configure(
+                    text="UPDATE NOW", state="normal")
+            self.update_banner_label.configure(text=text)
+            if not self.update_banner.winfo_manager():
+                self.update_banner.pack(
+                    fill="x", padx=16, pady=(4, 0), before=self.tabbar)
+        except tk.TclError:
+            pass
+
+    def _hide_update_banner(self):
+        if not hasattr(self, "update_banner"):
+            return
+        try:
+            self.update_banner.pack_forget()
+        except tk.TclError:
+            pass
+
+    def _prompt_update_required(self):
+        if not self._update_required or self._update_prompted:
+            return
+        self._update_prompted = True
+        remote = self._update_remote_version or "a newer version"
+        notes = str(self._update_info.get("notes", "") or "").strip()
+        extra = f"\n\nWhat's new: {notes}" if notes else ""
+        if messagebox.askyesno(
+                "Update required",
+                f"Roll for Luck {remote} is available.{extra}\n\n"
+                "World leaderboard uploads are paused on this older version "
+                "so scores stay fair. Your save, cloud save and settings are "
+                "kept.\n\nDownload and install the update now?",
+                parent=self.root):
+            self._start_update()
+
+    def _confirm_update(self):
+        if self._update_downloading:
+            return
+        if not self._update_required:
+            self._manual_update_check()
+            return
+        remote = self._update_remote_version or "the latest version"
+        if not messagebox.askyesno(
+                "Install update",
+                f"Download {remote} from GitHub and restart the game?\n\n"
+                "Your local save, cloud save and settings are kept. A backup "
+                "of the current game file is saved as roll_for_luck.py.bak.",
+                parent=self.root):
+            return
+        self._start_update()
+
+    def _start_update(self):
+        info = self._update_info or {}
+        version = str(info.get("version", "") or "")
+        url = str(info.get("script_url", "") or "")
+        if not version or not version_is_newer(version, GAME_VERSION):
+            return
+        if not url.startswith(UPDATE_URL_PREFIX):
+            self._update_error = "The update download address is not trusted."
+            self._set_update_status(self._update_error, "#ffb3c1")
+            return
+        if self._update_downloading:
+            return
+        self._update_downloading = True
+        self._update_error = ""
+        self._set_update_status(
+            f"Downloading {version} from GitHub...", "#ffe1a3")
+        self._show_update_banner()
+        threading.Thread(
+            target=self._update_download_worker,
+            args=(version, url), daemon=True).start()
+
+    def _update_download_worker(self, version, url):
+        try:
+            separator = "&" if "?" in url else "?"
+            req = urllib.request.Request(
+                f"{url}{separator}t={int(time.time() * 1000)}",
+                headers={"User-Agent": "RollForLuck/1.0",
+                         "Cache-Control": "no-cache"})
+            with urllib.request.urlopen(req, timeout=30) as response:
+                raw = response.read(1_500_000)
+            if len(raw) >= 1_500_000:
+                raise RuntimeError("the downloaded game file is too large")
+            source = raw.decode("utf-8")
+            validate_update_source(source, version)
+            install_update_source(source, os.path.abspath(__file__))
+            self._net_queue.put(("update_download", True, version, ""))
+        except Exception as exc:
+            self._net_queue.put((
+                "update_download", False, version,
+                " ".join(str(exc).split())[:200]))
+
+    def _finish_update(self, version):
+        self._update_required = False
+        self._update_remote_version = version
+        self._update_info = {}
+        self._set_update_status(
+            f"Version {version} installed. Restarting...", "#b8ffd6")
+        try:
+            self.update_banner_label.configure(
+                text=f"Update {version} installed — restarting the game...")
+            self.update_banner_btn.configure(
+                text="RESTARTING", state="disabled")
+        except (AttributeError, tk.TclError):
+            pass
+        self.root.after(800, self._relaunch_updated)
+
+    def _relaunch_updated(self):
+        self._audio_closing = True
+        try:
+            self.save_state()
+        except Exception:
+            pass
+        if getattr(self, "_audio", None) is not None:
+            try:
+                self._audio.close()
+            except Exception:
+                pass
+        script = os.path.abspath(__file__)
+        env = dict(os.environ)
+        env["RFL_RELAUNCHED"] = "1"
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            subprocess.Popen(
+                [sys.executable, script], cwd=os.path.dirname(script),
+                env=env, creationflags=flags, close_fds=True)
+        except OSError as exc:
+            messagebox.showerror(
+                "Update installed",
+                "The new version is installed, but it could not restart "
+                f"automatically:\n\n{exc}\n\nClose and reopen the game.",
+                parent=self.root)
+            return
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
     def _drain_net_queue(self):
         for _ in range(20):
             try:
@@ -3538,7 +3914,66 @@ class RollForLuck:
             except queue.Empty:
                 break
             kind = message[0]
-            if kind == "public_board":
+            if kind == "update_check":
+                _, manifest, error = message
+                self._update_checking = False
+                self._update_gate_active = False
+                self._update_last_check = time.time()
+                if error:
+                    self._update_error = str(error)
+                    if self._update_required:
+                        self._set_update_status(
+                            "Update check failed — world uploads stay paused "
+                            f"until v{self._update_remote_version} is installed.",
+                            "#ffd166")
+                    else:
+                        self._set_update_status(
+                            "Update check failed — playing this version.",
+                            MUTED)
+                else:
+                    self._update_error = ""
+                    remote = str(manifest.get("version", "") or "")
+                    self._update_remote_version = remote
+                    if version_is_newer(remote, GAME_VERSION):
+                        was_required = self._update_required
+                        self._update_info = manifest
+                        self._update_required = True
+                        self._public_dirty = False
+                        self._show_update_banner()
+                        self._set_update_status(
+                            f"Version {remote} is available — update "
+                            "required to publish world scores.", "#ffd166")
+                        if not was_required:
+                            self.root.after(
+                                300, self._prompt_update_required)
+                        if self._chosen_tab == "leaderboard":
+                            self._refresh_leaderboard()
+                    else:
+                        self._update_required = False
+                        self._update_info = {}
+                        self._hide_update_banner()
+                        self._set_update_status(
+                            f"Up to date — v{GAME_VERSION} is the latest "
+                            "version.", "#b8ffd6")
+            elif kind == "update_download":
+                _, ok, version, error = message
+                self._update_downloading = False
+                if ok:
+                    self._finish_update(version)
+                else:
+                    self._update_error = str(error)
+                    self._set_update_status(
+                        "Update failed: " + str(error)[:160], "#ffb3c1")
+                    try:
+                        self.update_banner_btn.configure(
+                            text="RETRY", state="normal")
+                    except (AttributeError, tk.TclError):
+                        pass
+                    messagebox.showerror(
+                        "Update failed",
+                        "The update could not be installed:\n\n"
+                        + str(error)[:300], parent=self.root)
+            elif kind == "public_board":
                 self._public_fetching = False
                 entries, error = message[1], message[2]
                 marker = message[3] if len(message) > 3 else None
@@ -3572,6 +4007,7 @@ class RollForLuck:
                 still_mine = (key == expected_key
                               and best > 0
                               and not self.state.get("admin_used")
+                              and not getattr(self, "_update_required", False)
                               and self.state.get("public_on", True))
                 if ok and still_mine:
                     previous_key = str(self.state.get("public_name", "") or "")
@@ -4411,6 +4847,27 @@ class RollForLuck:
     def _build_settings_page(self, page):
         tk.Label(page, text="Settings", font=("Segoe UI", 14, "bold"),
                  bg=BG, fg=TEXT, anchor="w").pack(fill="x", pady=(4, 10))
+
+        update_card = tk.Frame(page, bg=PANEL, padx=12, pady=10)
+        update_card.pack(fill="x", pady=(0, 8))
+        update_left = tk.Frame(update_card, bg=PANEL)
+        update_left.pack(side="left", fill="x", expand=True)
+        tk.Label(update_left, text="🔄 Game updates",
+                 font=("Segoe UI", 11, "bold"), bg=PANEL, fg=TEXT,
+                 anchor="w").pack(fill="x")
+        self.update_settings_label = tk.Label(
+            update_left,
+            text=(f"Version v{GAME_VERSION}. The game checks GitHub "
+                  "automatically every 6 hours."),
+            font=("Segoe UI", 9), bg=PANEL, fg=MUTED, anchor="w",
+            justify="left")
+        self.update_settings_label.pack(fill="x")
+        self.update_settings_btn = tk.Button(
+            update_card, text="CHECK NOW", font=("Segoe UI", 10, "bold"),
+            bd=0, padx=12, pady=8, cursor="hand2",
+            bg="#33427a", fg=TEXT, activebackground="#475a9c",
+            activeforeground="#ffffff", command=self._manual_update_check)
+        self.update_settings_btn.pack(side="right", padx=(10, 0))
 
         def make_row(title, desc):
             card = tk.Frame(page, bg=PANEL, padx=12, pady=10)
@@ -7217,6 +7674,7 @@ class RollForLuck:
             now = time.time()
             self._public_tick(now)
             self._cloud_tick(now)
+            self._update_tick(now)
             if self._dirty and now - self._last_save > 1.5:
                 self.save_state()
         except tk.TclError:

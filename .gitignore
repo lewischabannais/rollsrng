@@ -3,6 +3,10 @@ roll_for_luck_save.json
 roll_for_luck_save_backup_*.json
 roll_for_luck_owner_password.txt
 
+# Auto-updater scratch files
+roll_for_luck.py.bak
+roll_for_luck.py.update
+
 # Generated soundtrack / sound effects
 roll_for_luck_audio/
 
