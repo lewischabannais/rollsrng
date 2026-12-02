@@ -66,8 +66,9 @@ on the current season without a server clock. Each season lasts 35 days
 
 ## Publishing the game
 
-The repository is intended to be published as `rollsrng`. Run the helper after
-authenticating GitHub CLI:
+The live repository is
+[github.com/lewischabannais/rollsrng](https://github.com/lewischabannais/rollsrng).
+To upload the latest changes, run:
 
 ```powershell
 .\publish.ps1
@@ -75,8 +76,6 @@ authenticating GitHub CLI:
 
 The script tracks `roll_for_luck.py`, `README.md`, `.gitignore`, and itself.
 It refuses to publish the save file or the owner password. Every update is
-committed and pushed to the `main` branch, creating the `rollsrng` repository
-if it does not exist yet.
-
-Requirements for publishing: Git and GitHub CLI (`gh`) on `PATH`, with
-`gh auth login` completed once.
+committed and pushed to the `main` branch. Routine updates only require Git and
+the saved Windows Git credential; GitHub CLI (`gh`) is needed only when the
+repository has to be created from scratch.
