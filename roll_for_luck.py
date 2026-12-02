@@ -22,9 +22,11 @@ import time
 import tkinter as tk
 import wave
 import tkinter.font as tkfont
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, getcontext, localcontext
@@ -42,7 +44,7 @@ OWNER_PASSWORD_PATH = os.path.join(
 )
 AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "roll_for_luck_audio")
-AUDIO_RATE = 22050
+AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
 GAME_VERSION = "0.1"
@@ -510,6 +512,23 @@ PUBLIC_SEASON_STEP = 1_000_000_000_000_000
 PUBLIC_REFRESH_SECONDS = 45
 PUBLIC_PUBLISH_SECONDS = 20
 PUBLIC_META_SECONDS = 90
+
+# --- private cloud saves -----------------------------------------------------
+# Full save files are much larger than dreamlo's text field can hold, so they
+# live in a claimed MantleDB namespace. The namespace is unguessable, reads and
+# writes require the key below, and the public leaderboard never sees these
+# records. The admin panel can list, edit, delete and globally reset them.
+CLOUD_SAVES_ENABLED = True
+CLOUD_BASE = "https://mantledb.sh/v2"
+CLOUD_NAMESPACE = "rfl-2f351db9187a4d68d132"
+CLOUD_KEY = "58c3723a41df23687376d3f8a13e6605a563e62f11e0439d3f417ed6ac8b17bf"
+CLOUD_PLAYER_ROOT = "players"
+CLOUD_META_PATH = "meta/state"
+CLOUD_SCHEMA = 1
+CLOUD_SYNC_SECONDS = 25
+CLOUD_REFRESH_SECONDS = 90
+CLOUD_REQUEST_TIMEOUT = 12
+
 # Decimal exponents are cheap, so give the game room for numbers far past
 # anything a player can realistically reach. The headroom below the limit is
 # used for crit multiplication and other small arithmetic.
@@ -674,6 +693,8 @@ def default_state():
         "public_owner": "",
         "public_season": season_index(),
         "last_reset_epoch": 0,
+        "cloud_synced_epoch": 0,
+        "cloud_local_epoch": 0,
         "fast": False,
         "auto_on": False,
         "star_spin": True,
@@ -694,6 +715,96 @@ _UNITS = [
     "Tg", "Utg", "Dtg",
 ]
 _UNIT_POWERS = {unit.upper(): 3 * (i + 1) for i, unit in enumerate(_UNITS)}
+
+
+def state_from_mapping(data):
+    """Validate a save mapping from disk or the cloud into a full state."""
+    st = default_state()
+    if not isinstance(data, dict):
+        return st
+    for key in ("lp", "total_lp", "best"):
+        if key in data:
+            st[key] = _coerce_number(data[key])
+    for key in ("rolls", "rebirths"):
+        if key in data:
+            st[key] = _coerce_int(data[key])
+    if isinstance(data.get("fast"), bool):
+        st["fast"] = data["fast"]
+    for key in ("star_spin", "sound", "auto_on"):
+        if isinstance(data.get(key), bool):
+            st[key] = data[key]
+    for key, default in (("music_volume", DEFAULT_MUSIC_VOLUME),
+                         ("sfx_volume", DEFAULT_SFX_VOLUME)):
+        if key in data:
+            st[key] = max(0, min(100, _coerce_int(data[key], default)))
+    if "music_track" in data:
+        st["music_track"] = max(
+            0, min(len(MUSIC_TRACKS) - 1,
+                   _coerce_int(data["music_track"], 0)))
+    if data.get("color_mode") in ("random", "tier", "rainbow"):
+        st["color_mode"] = data["color_mode"]
+    if isinstance(data.get("admin_used"), bool):
+        st["admin_used"] = data["admin_used"]
+    if isinstance(data.get("public_on"), bool):
+        st["public_on"] = data["public_on"]
+    if "public_best" in data:
+        st["public_best"] = _coerce_number(data["public_best"])
+    if isinstance(data.get("public_name"), str):
+        st["public_name"] = " ".join(data["public_name"].split())[:USERNAME_MAX + 16]
+    if isinstance(data.get("public_key"), str):
+        st["public_key"] = public_safe_key(data["public_key"])
+    if isinstance(data.get("public_owner"), str):
+        st["public_owner"] = "".join(
+            ch for ch in data["public_owner"] if ch.isalnum())[:12]
+    if "public_season" in data:
+        st["public_season"] = max(0, _coerce_int(data["public_season"]))
+    if "last_reset_epoch" in data:
+        st["last_reset_epoch"] = max(0, _coerce_int(data["last_reset_epoch"]))
+    for key in ("cloud_synced_epoch", "cloud_local_epoch"):
+        if key in data:
+            st[key] = max(0, _coerce_int(data[key]))
+    name = data.get("username")
+    if isinstance(name, str):
+        name = public_safe_name(name)
+        if name:
+            st["username"] = name
+    if isinstance(data.get("upgrades"), dict):
+        for key in UPGRADES:
+            val = data["upgrades"].get(key)
+            if isinstance(val, (int, float, str)):
+                st["upgrades"][key] = _coerce_int(val)
+        # migrate the old save format if needed
+        if not st["upgrades"]["autoroll"] and data["upgrades"].get("auto"):
+            st["upgrades"]["autoroll"] = 1
+        # a stale fast flag must not skip animations before Fast Roll is bought
+        if st["fast"] and st["upgrades"]["fastroll"] <= 0:
+            st["fast"] = False
+    if isinstance(data.get("index"), dict):
+        for tier in TIERS:
+            cell = data["index"].get(tier["name"])
+            if isinstance(cell, dict):
+                st["index"][tier["name"]]["count"] = _coerce_int(cell.get("count", 0))
+                st["index"][tier["name"]]["best"] = _coerce_number(cell.get("best", 0))
+    raw_board = data.get("leaderboard")
+    if isinstance(raw_board, list):
+        entries = []
+        for item in raw_board[:LEADERBOARD_SIZE * 3]:
+            if not isinstance(item, dict):
+                continue
+            value = _coerce_number(item.get("val"))
+            if value <= 0:
+                continue
+            tier = _coerce_int(item.get("tier"))
+            tier = max(0, min(tier, len(TIERS) - 1))
+            try:
+                when = float(item.get("when", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                when = 0.0
+            entries.append({"val": value, "tier": tier,
+                            "crit": bool(item.get("crit")), "when": when})
+        entries.sort(key=lambda e: (e["val"], e["crit"]), reverse=True)
+        st["leaderboard"] = entries[:LEADERBOARD_SIZE]
+    return st
 
 
 def _sci_number(n):
@@ -1213,291 +1324,622 @@ def _write_audio(path, samples, channels=1):
 
 
 
+WAVE_SIZE = 4096
+WAVE_MASK = WAVE_SIZE - 1
+
+
+def _make_wave(partials):
+    """Build a normalized, band-limited wavetable from sine partials."""
+    table = [0.0] * WAVE_SIZE
+    for index in range(WAVE_SIZE):
+        phase = 2.0 * math.pi * index / WAVE_SIZE
+        value = 0.0
+        for harmonic, weight in partials:
+            value += weight * math.sin(phase * harmonic)
+        table[index] = value
+    peak = max(1e-9, max(abs(value) for value in table))
+    return tuple(value / peak for value in table)
+
+
+AUDIO_WAVES = {
+    "warm": _make_wave(((1.0, 1.0), (2.0, 0.40), (3.0, 0.20),
+                        (4.0, 0.09), (5.0, 0.045), (6.0, 0.02))),
+    "bright": _make_wave(tuple((float(h), 1.0 / h) for h in range(1, 14))),
+    "pluck": _make_wave(((1.0, 1.0), (2.0, 0.48), (3.0, 0.28),
+                         (4.0, 0.14), (5.0, 0.07), (6.0, 0.035),
+                         (8.0, 0.015))),
+    "bass": _make_wave(((1.0, 1.0), (2.0, 0.28), (3.0, 0.11),
+                        (4.0, 0.04))),
+    "glass": _make_wave(((1.0, 1.0), (3.0, 0.42), (5.0, 0.20),
+                         (7.0, 0.09), (9.0, 0.035))),
+    "sine": _make_wave(((1.0, 1.0),)),
+}
+
+ARP_PATTERNS = (
+    (0, 1, 2, 3, 2, 1, 2, 3),
+    (0, 2, 1, 3, 2, 0, 3, 1),
+    (0, 1, 3, 2, 0, 2, 1, 3),
+    (0, 3, 1, 2, 3, 2, 0, 1),
+)
+
+LEAD_PHRASES = (
+    ((0.0, 1.15, 2), (1.5, 0.55, 1), (2.5, 0.85, 3), (3.25, 0.35, 2)),
+    ((0.0, 0.85, 3), (1.0, 0.55, 2), (2.0, 0.75, 1), (3.0, 0.65, 2)),
+    ((0.0, 1.40, 2), (1.75, 0.45, 3), (2.5, 0.70, 2), (3.5, 0.40, 1)),
+)
+
+BASS_PATTERNS = {
+    "lounge": ((0.0, 1.15, 1.00, 1.0), (1.5, 0.50, 0.55, 1.0),
+               (2.5, 0.85, 0.80, 1.4983), (3.5, 0.35, 0.42, 2.0)),
+    "pulse": ((0.0, 0.40, 1.00, 1.0), (0.5, 0.32, 0.55, 2.0),
+              (1.0, 0.40, 0.85, 1.0), (1.5, 0.32, 0.50, 1.4983),
+              (2.0, 0.40, 0.95, 1.0), (2.5, 0.32, 0.55, 2.0),
+              (3.0, 0.40, 0.85, 1.0), (3.5, 0.32, 0.50, 1.4983)),
+    "half": ((0.0, 1.75, 1.00, 1.0), (2.5, 0.90, 0.55, 1.4983)),
+    "broken": ((0.0, 0.85, 1.00, 1.0), (1.25, 0.35, 0.50, 2.0),
+               (2.0, 0.70, 0.85, 1.0), (3.25, 0.45, 0.55, 1.4983)),
+}
+
 MUSIC_TRACKS = [
     {
         "name": "Lucky Lounge",
         "bpm": 92.0,
-        "pad": 0.052,
+        "pad": 0.040,
         "bass": 0.150,
-        "arp": 0.030,
-        "lead": 0.036,
-        "drums": 0.55,
+        "arp": 0.026,
+        "lead": 0.032,
+        "shimmer": 0.009,
+        "drums": 0.50,
         "swing": 0.10,
         "seed": 11,
+        "pad_wave": "warm",
+        "lead_wave": "bright",
+        "bass_style": "lounge",
+        "drum_style": "lounge",
+        "clap": False,
         "chords": [
-            (110.00, (220.00, 261.63, 329.63)),   # Am
-            (87.31, (174.61, 220.00, 261.63)),    # F
-            (130.81, (261.63, 329.63, 392.00)),   # C
-            (98.00, (196.00, 246.94, 293.66)),    # G
-            (110.00, (220.00, 261.63, 329.63)),   # Am
-            (146.83, (293.66, 349.23, 440.00)),   # Dm
-            (87.31, (174.61, 220.00, 261.63)),    # F
-            (98.00, (196.00, 246.94, 293.66)),    # G
+            (110.00, (220.00, 261.63, 329.63, 392.00)),   # Am7
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (130.81, (261.63, 329.63, 392.00, 493.88)),   # Cmaj7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
+            (110.00, (220.00, 261.63, 329.63, 392.00)),   # Am7
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
         ],
     },
     {
         "name": "Neon Skyline",
         "bpm": 104.0,
-        "pad": 0.046,
-        "bass": 0.165,
-        "arp": 0.036,
-        "lead": 0.034,
-        "drums": 0.72,
+        "pad": 0.036,
+        "bass": 0.155,
+        "arp": 0.030,
+        "lead": 0.030,
+        "shimmer": 0.008,
+        "drums": 0.70,
         "swing": 0.02,
         "seed": 23,
+        "pad_wave": "bright",
+        "lead_wave": "bright",
+        "bass_style": "pulse",
+        "drum_style": "four",
+        "clap": True,
         "chords": [
-            (146.83, (293.66, 349.23, 440.00)),   # Dm
-            (116.54, (233.08, 293.66, 349.23)),   # Bb
-            (174.61, (349.23, 440.00, 523.25)),   # F
-            (130.81, (261.63, 329.63, 392.00)),   # C
-            (146.83, (293.66, 349.23, 440.00)),   # Dm
-            (116.54, (233.08, 293.66, 349.23)),   # Bb
-            (98.00, (196.00, 233.08, 293.66)),    # Gm
-            (110.00, (220.00, 277.18, 329.63)),   # A
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (116.54, (233.08, 293.66, 349.23, 440.00)),   # Bbmaj7
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (130.81, (196.00, 261.63, 293.66, 329.63)),   # Cadd9
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (116.54, (233.08, 293.66, 349.23, 440.00)),   # Bbmaj7
+            (98.00, (196.00, 233.08, 293.66, 349.23)),    # Gm7
+            (110.00, (220.00, 277.18, 329.63, 349.23)),   # A7
         ],
     },
     {
         "name": "Starlight Drift",
         "bpm": 78.0,
-        "pad": 0.064,
-        "bass": 0.115,
-        "arp": 0.026,
-        "lead": 0.040,
-        "drums": 0.28,
+        "pad": 0.052,
+        "bass": 0.120,
+        "arp": 0.024,
+        "lead": 0.034,
+        "shimmer": 0.011,
+        "drums": 0.30,
         "swing": 0.0,
         "seed": 37,
+        "pad_wave": "warm",
+        "lead_wave": "glass",
+        "bass_style": "half",
+        "drum_style": "half",
+        "clap": False,
         "chords": [
-            (130.81, (261.63, 311.13, 392.00)),   # Cm
-            (103.83, (207.65, 261.63, 311.13)),   # Ab
-            (155.56, (311.13, 392.00, 466.16)),   # Eb
-            (116.54, (233.08, 293.66, 349.23)),   # Bb
-            (130.81, (261.63, 311.13, 392.00)),   # Cm
-            (103.83, (207.65, 261.63, 311.13)),   # Ab
-            (87.31, (174.61, 207.65, 261.63)),    # Fm
-            (98.00, (196.00, 246.94, 293.66)),    # G
+            (65.41, (130.81, 155.56, 196.00, 233.08)),    # Cm7
+            (103.83, (207.65, 261.63, 311.13, 392.00)),   # Abmaj7
+            (77.78, (155.56, 196.00, 233.08, 293.66)),    # Ebmaj7
+            (116.54, (233.08, 293.66, 349.23, 440.00)),   # Bb
+            (65.41, (130.81, 155.56, 196.00, 233.08)),    # Cm7
+            (103.83, (207.65, 261.63, 311.13, 392.00)),   # Abmaj7
+            (87.31, (174.61, 207.65, 261.63, 311.13)),    # Fm7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
         ],
     },
     {
         "name": "Midnight Clover",
         "bpm": 112.0,
-        "pad": 0.044,
-        "bass": 0.160,
-        "arp": 0.038,
-        "lead": 0.031,
-        "drums": 0.82,
+        "pad": 0.034,
+        "bass": 0.150,
+        "arp": 0.032,
+        "lead": 0.028,
+        "shimmer": 0.007,
+        "drums": 0.78,
         "swing": 0.0,
         "seed": 41,
+        "pad_wave": "bright",
+        "lead_wave": "bright",
+        "bass_style": "pulse",
+        "drum_style": "four",
+        "clap": True,
         "chords": [
-            (164.81, (329.63, 392.00, 493.88)),   # Em
-            (130.81, (261.63, 329.63, 392.00)),   # C
-            (98.00, (196.00, 246.94, 293.66)),    # G
-            (146.83, (293.66, 369.99, 440.00)),   # D
-            (164.81, (329.63, 392.00, 493.88)),   # Em
-            (130.81, (261.63, 329.63, 392.00)),   # C
-            (110.00, (220.00, 261.63, 329.63)),   # Am
-            (123.47, (246.94, 311.13, 369.99)),   # B7
+            (82.41, (164.81, 196.00, 246.94, 293.66)),    # Em7
+            (65.41, (130.81, 164.81, 196.00, 246.94)),    # Cmaj7
+            (98.00, (196.00, 246.94, 293.66, 392.00)),    # G
+            (73.42, (146.83, 185.00, 220.00, 293.66)),    # D
+            (82.41, (164.81, 196.00, 246.94, 293.66)),    # Em7
+            (65.41, (130.81, 164.81, 196.00, 246.94)),    # Cmaj7
+            (110.00, (220.00, 261.63, 329.63, 392.00)),   # Am7
+            (123.47, (246.94, 311.13, 369.99, 440.00)),   # B7
         ],
     },
     {
         "name": "Golden Hour",
         "bpm": 86.0,
-        "pad": 0.054,
+        "pad": 0.042,
         "bass": 0.135,
-        "arp": 0.030,
-        "lead": 0.038,
-        "drums": 0.48,
+        "arp": 0.026,
+        "lead": 0.034,
+        "shimmer": 0.010,
+        "drums": 0.46,
         "swing": 0.07,
         "seed": 53,
+        "pad_wave": "warm",
+        "lead_wave": "bright",
+        "bass_style": "lounge",
+        "drum_style": "lounge",
+        "clap": False,
         "chords": [
-            (98.00, (196.00, 246.94, 293.66)),    # G
-            (82.41, (164.81, 196.00, 246.94)),    # Em
-            (130.81, (261.63, 329.63, 392.00)),   # C
-            (146.83, (293.66, 369.99, 440.00)),   # D
-            (98.00, (196.00, 246.94, 293.66)),    # G
-            (123.47, (246.94, 293.66, 369.99)),   # Bm
-            (130.81, (261.63, 329.63, 392.00)),   # C
-            (146.83, (293.66, 369.99, 440.00)),   # D
+            (98.00, (196.00, 246.94, 293.66, 369.99)),    # Gmaj7
+            (82.41, (164.81, 196.00, 246.94, 293.66)),    # Em7
+            (130.81, (261.63, 329.63, 392.00, 493.88)),   # Cmaj7
+            (73.42, (146.83, 185.00, 220.00, 293.66)),    # D
+            (98.00, (196.00, 246.94, 293.66, 369.99)),    # Gmaj7
+            (123.47, (246.94, 293.66, 369.99, 440.00)),   # Bm7
+            (130.81, (261.63, 329.63, 392.00, 493.88)),   # Cmaj7
+            (73.42, (146.83, 185.00, 220.00, 293.66)),    # D
         ],
     },
     {
         "name": "Velvet Orbit",
         "bpm": 96.0,
-        "pad": 0.050,
-        "bass": 0.145,
-        "arp": 0.034,
-        "lead": 0.035,
-        "drums": 0.62,
+        "pad": 0.038,
+        "bass": 0.140,
+        "arp": 0.030,
+        "lead": 0.031,
+        "shimmer": 0.010,
+        "drums": 0.60,
         "swing": 0.04,
         "seed": 67,
+        "pad_wave": "warm",
+        "lead_wave": "glass",
+        "bass_style": "broken",
+        "drum_style": "broken",
+        "clap": False,
         "chords": [
-            (92.50, (185.00, 220.00, 277.18)),    # F#m
-            (146.83, (293.66, 369.99, 440.00)),   # D
-            (110.00, (220.00, 277.18, 329.63)),   # A
-            (82.41, (164.81, 207.65, 246.94)),    # E
-            (92.50, (185.00, 220.00, 277.18)),    # F#m
-            (146.83, (293.66, 369.99, 440.00)),   # D
-            (123.47, (246.94, 293.66, 369.99)),   # Bm
-            (138.59, (277.18, 329.63, 415.30)),   # C#7
+            (92.50, (185.00, 220.00, 277.18, 329.63)),    # F#m7
+            (73.42, (146.83, 185.00, 220.00, 277.18)),    # Dmaj7
+            (110.00, (220.00, 277.18, 329.63, 440.00)),   # A
+            (82.41, (164.81, 207.65, 246.94, 293.66)),    # E7
+            (92.50, (185.00, 220.00, 277.18, 329.63)),    # F#m7
+            (73.42, (146.83, 185.00, 220.00, 277.18)),    # Dmaj7
+            (123.47, (246.94, 293.66, 369.99, 440.00)),   # Bm7
+            (69.30, (138.59, 174.61, 207.65, 246.94)),    # C#7
+        ],
+    },
+    {
+        "name": "Solar Tide",
+        "bpm": 100.0,
+        "pad": 0.038,
+        "bass": 0.145,
+        "arp": 0.030,
+        "lead": 0.032,
+        "shimmer": 0.010,
+        "drums": 0.68,
+        "swing": 0.02,
+        "seed": 71,
+        "pad_wave": "bright",
+        "lead_wave": "bright",
+        "bass_style": "pulse",
+        "drum_style": "four",
+        "clap": True,
+        "chords": [
+            (73.42, (146.83, 185.00, 220.00, 277.18)),    # Dmaj7
+            (123.47, (146.83, 185.00, 220.00, 246.94)),   # Bm7
+            (98.00, (196.00, 246.94, 293.66, 369.99)),    # Gmaj7
+            (110.00, (220.00, 277.18, 329.63, 440.00)),   # A
+            (73.42, (146.83, 185.00, 220.00, 277.18)),    # Dmaj7
+            (123.47, (146.83, 185.00, 220.00, 246.94)),   # Bm7
+            (98.00, (196.00, 246.94, 293.66, 369.99)),    # Gmaj7
+            (110.00, (220.00, 277.18, 329.63, 440.00)),   # A
+        ],
+    },
+    {
+        "name": "Cobalt Rain",
+        "bpm": 84.0,
+        "pad": 0.046,
+        "bass": 0.130,
+        "arp": 0.022,
+        "lead": 0.035,
+        "shimmer": 0.012,
+        "drums": 0.38,
+        "swing": 0.05,
+        "seed": 83,
+        "pad_wave": "warm",
+        "lead_wave": "glass",
+        "bass_style": "half",
+        "drum_style": "half",
+        "clap": False,
+        "chords": [
+            (87.31, (174.61, 207.65, 261.63, 311.13)),    # Fm7
+            (69.30, (138.59, 174.61, 207.65, 261.63)),    # Dbmaj7
+            (103.83, (207.65, 261.63, 311.13, 392.00)),   # Abmaj7
+            (77.78, (155.56, 196.00, 246.94, 293.66)),    # Eb7
+            (87.31, (174.61, 207.65, 261.63, 311.13)),    # Fm7
+            (69.30, (138.59, 174.61, 207.65, 261.63)),    # Dbmaj7
+            (116.54, (233.08, 277.18, 349.23, 415.30)),   # Bbm7
+            (65.41, (130.81, 164.81, 196.00, 246.94)),    # C7
         ],
     },
 ]
 
 
-
 def _synth_music(track):
-    """Render one 8-bar stereo loop with pads, bass, arps, lead and drums."""
+    """Render one eight-bar stereo loop with layered instruments."""
     rate = AUDIO_RATE
+    inv_rate = 1.0 / rate
+    tau = 2.0 * math.pi
     bpm = float(track.get("bpm", 92.0))
     beat = 60.0 / bpm
     bar = beat * 4.0
     chords = track["chords"]
-    count = int(bar * len(chords) * rate)
+    count = int(round(bar * len(chords) * rate))
     buf = [0.0] * (count * 2)
-    send = [0.0] * count
-    pad_amp = float(track.get("pad", 0.05))
-    bass_amp = float(track.get("bass", 0.15))
-    arp_amp = float(track.get("arp", 0.03))
-    lead_amp = float(track.get("lead", 0.035))
+    send_l = [0.0] * count
+    send_r = [0.0] * count
+    pad_amp = float(track.get("pad", 0.04))
+    bass_amp = float(track.get("bass", 0.14))
+    arp_amp = float(track.get("arp", 0.026))
+    lead_amp = float(track.get("lead", 0.032))
+    shimmer_amp = float(track.get("shimmer", 0.009))
     drum_amp = float(track.get("drums", 0.5))
     swing = float(track.get("swing", 0.0))
     rng = random.Random(int(track.get("seed", 7)))
+    pad_wave = AUDIO_WAVES.get(track.get("pad_wave", "warm"),
+                               AUDIO_WAVES["warm"])
+    lead_wave = AUDIO_WAVES.get(track.get("lead_wave", "bright"),
+                                AUDIO_WAVES["bright"])
+    pluck_wave = AUDIO_WAVES["pluck"]
+    bass_wave = AUDIO_WAVES["bass"]
+    glass_wave = AUDIO_WAVES["glass"]
+    sine_wave = AUDIO_WAVES["sine"]
+    pan_cache = {}
 
-    def put(index, value, pan=0.0, echo=0.0):
-        if index < 0 or index >= count:
-            return
-        left = math.sqrt(max(0.0, (1.0 - pan) * 0.5))
-        right = math.sqrt(max(0.0, (1.0 + pan) * 0.5))
-        buf[index * 2] += value * left
-        buf[index * 2 + 1] += value * right
-        if echo:
-            send[index] += value * echo
+    def pan_gains(pan):
+        key = round(float(pan), 3)
+        pair = pan_cache.get(key)
+        if pair is None:
+            pair = (math.sqrt(max(0.0, (1.0 - pan) * 0.5)),
+                    math.sqrt(max(0.0, (1.0 + pan) * 0.5)))
+            pan_cache[key] = pair
+        return pair
 
-    def tone(start, dur, freq, amp, attack, release,
-             harmonics=((1.0, 1.0),), pan=0.0, echo=0.0, detune=0.0):
+    def voice(start, dur, freq, amp, attack, release, wave,
+              pan=0.0, echo=0.0, detune=0.0, detune_mix=0.30,
+              vibrato=0.0, vibrato_rate=5.0):
         if dur <= 0.0 or amp <= 0.0 or freq <= 0.0:
             return
-        first = max(0, int(start * rate))
+        first = max(0, int(math.ceil(start * rate)))
         last = min(count, int((start + dur) * rate))
-        omega = 2.0 * math.pi * freq
-        omega2 = omega * (1.0 + detune) if detune else 0.0
+        if last <= first:
+            return
+        gl, gr = pan_gains(pan)
+        gl *= amp
+        gr *= amp
+        inc = freq * inv_rate
+        inc2 = inc * (1.0 + detune) if detune else 0.0
+        phase = rng.random()
+        phase2 = rng.random()
+        lfo = rng.random() * tau
+        lfo_inc = tau * vibrato_rate * inv_rate
+        inv_attack = 1.0 / attack if attack > 0.0 else 0.0
+        inv_release = 1.0 / release if release > 0.0 else 0.0
+        rel_start = dur - release
+        t = first * inv_rate - start
+        table = wave
+        b = buf
+        sl = send_l
+        sr = send_r
         for index in range(first, last):
-            t = index / rate - start
-            env = _audio_env(t, dur, attack, release)
+            if attack > 0.0 and t < attack:
+                env = t * inv_attack
+            elif release > 0.0 and t > rel_start:
+                env = (dur - t) * inv_release
+            else:
+                env = 1.0
             if env <= 0.0:
+                t += inv_rate
                 continue
-            value = 0.0
-            for multiple, weight in harmonics:
-                value += weight * math.sin(omega * multiple * t)
+            step = inc
+            if vibrato:
+                lfo += lfo_inc
+                if lfo > tau:
+                    lfo -= tau
+                step *= 1.0 + vibrato * math.sin(lfo)
+            phase += step
+            phase -= int(phase)
+            position = phase * WAVE_SIZE
+            cell = int(position)
+            frac = position - cell
+            sample = table[cell & WAVE_MASK]
+            sample += (table[(cell + 1) & WAVE_MASK] - sample) * frac
             if detune:
-                value += 0.45 * math.sin(omega2 * t)
-            put(index, amp * env * value, pan, echo)
+                phase2 += inc2
+                phase2 -= int(phase2)
+                position2 = phase2 * WAVE_SIZE
+                cell2 = int(position2)
+                frac2 = position2 - cell2
+                other = table[cell2 & WAVE_MASK]
+                other += (table[(cell2 + 1) & WAVE_MASK] - other) * frac2
+                sample = sample * (1.0 - detune_mix) + other * detune_mix
+            left = sample * env * gl
+            right = sample * env * gr
+            b[index * 2] += left
+            b[index * 2 + 1] += right
+            if echo:
+                sl[index] += left * echo
+                sr[index] += right * echo
+            t += inv_rate
+
+    def put(index, value, gl=0.70710678, gr=0.70710678, echo=0.0):
+        if index < 0 or index >= count:
+            return
+        left = value * gl
+        right = value * gr
+        buf[index * 2] += left
+        buf[index * 2 + 1] += right
+        if echo:
+            send_l[index] += left * echo
+            send_r[index] += right * echo
 
     def kick(start, amp):
-        dur = 0.22
         first = max(0, int(start * rate))
-        last = min(count, int((start + dur) * rate))
+        last = min(count, int((start + 0.30) * rate))
         phase = 0.0
         for index in range(first, last):
-            t = index / rate - start
-            freq = 42.0 + 95.0 * math.exp(-t * 20.0)
-            phase += 2.0 * math.pi * freq / rate
-            env = math.exp(-t * 12.0) * min(1.0, t / 0.003)
-            click = 0.22 * math.exp(-t * 120.0) * rng.uniform(-1.0, 1.0)
-            put(index, amp * env * (math.sin(phase) + click))
-
-    def hat(start, amp, pan=0.0):
-        dur = 0.055
-        first = max(0, int(start * rate))
-        last = min(count, int((start + dur) * rate))
-        previous = 0.0
-        for index in range(first, last):
-            t = index / rate - start
-            noise = rng.uniform(-1.0, 1.0)
-            bright = noise - previous
-            previous = noise
-            env = math.exp(-t * 58.0)
-            put(index, amp * env * bright, pan, echo=0.16)
+            t = index * inv_rate - start
+            if t < 0.0:
+                continue
+            freq = 46.0 + 110.0 * math.exp(-t * 17.0)
+            phase += tau * freq * inv_rate
+            env = math.exp(-t * 8.0) * min(1.0, t / 0.002)
+            click = math.exp(-t * 95.0) * rng.uniform(-1.0, 1.0) * 0.28
+            body = math.sin(phase) + 0.18 * math.sin(phase * 2.0)
+            put(index, amp * env * (body + click), echo=0.035)
 
     def snare(start, amp):
-        dur = 0.16
         first = max(0, int(start * rate))
-        last = min(count, int((start + dur) * rate))
-        omega = 2.0 * math.pi * 185.0
+        last = min(count, int((start + 0.22) * rate))
+        previous = 0.0
+        omega = tau * 185.0
         for index in range(first, last):
-            t = index / rate - start
-            env = math.exp(-t * 21.0)
-            body = 0.42 * math.sin(omega * t)
+            t = index * inv_rate - start
+            if t < 0.0:
+                continue
             noise = rng.uniform(-1.0, 1.0)
-            put(index, amp * env * (noise * 0.55 + body), echo=0.20)
+            high = noise - previous
+            previous = noise
+            env = math.exp(-t * 20.0)
+            body = (0.42 * math.sin(omega * t)
+                    + 0.18 * math.sin(omega * 1.78 * t))
+            put(index, amp * env * (high * 0.60 + body), echo=0.12)
 
-    for index, (root, chord) in enumerate(chords):
-        start = index * bar
-        pans = (-0.48, 0.0, 0.48)
+    def clap(start, amp):
+        for offset in (0.0, 0.011, 0.022):
+            first = max(0, int((start + offset) * rate))
+            last = min(count, int((start + offset + 0.12) * rate))
+            previous = 0.0
+            for index in range(first, last):
+                t = index * inv_rate - start - offset
+                noise = rng.uniform(-1.0, 1.0)
+                high = noise - previous
+                previous = noise
+                env = math.exp(-t * 38.0)
+                put(index, amp * env * high, echo=0.16)
+
+    def hat(start, amp, pan=0.20, open_hat=False):
+        first = max(0, int(start * rate))
+        last = min(count, int((start + (0.20 if open_hat else 0.055)) * rate))
+        gl, gr = pan_gains(pan)
+        previous = 0.0
+        decay = 17.0 if open_hat else 72.0
+        for index in range(first, last):
+            t = index * inv_rate - start
+            if t < 0.0:
+                continue
+            noise = rng.uniform(-1.0, 1.0)
+            high = noise - previous
+            previous = noise
+            env = math.exp(-t * decay)
+            put(index, amp * env * high, gl, gr, echo=0.10)
+
+    def ride(start, amp):
+        first = max(0, int(start * rate))
+        last = min(count, int((start + 0.60) * rate))
+        gl, gr = pan_gains(-0.12)
+        previous = 0.0
+        omega = tau * 540.0
+        for index in range(first, last):
+            t = index * inv_rate - start
+            if t < 0.0:
+                continue
+            noise = rng.uniform(-1.0, 1.0)
+            high = noise - previous
+            previous = noise
+            env = math.exp(-t * 7.0)
+            bell = 0.18 * math.sin(omega * t) + 0.10 * math.sin(omega * 1.51 * t)
+            put(index, amp * env * (high * 0.35 + bell), gl, gr, echo=0.18)
+
+    def tom(start, amp, freq=120.0):
+        first = max(0, int(start * rate))
+        last = min(count, int((start + 0.22) * rate))
+        phase = 0.0
+        for index in range(first, last):
+            t = index * inv_rate - start
+            if t < 0.0:
+                continue
+            current = freq + 55.0 * math.exp(-t * 18.0)
+            phase += tau * current * inv_rate
+            env = math.exp(-t * 14.0)
+            put(index, amp * env * math.sin(phase), echo=0.08)
+
+    for bar_index, (root, chord) in enumerate(chords):
+        start = bar_index * bar
+        pans = (-0.62, -0.21, 0.21, 0.62)
         for note_index, freq in enumerate(chord):
-            tone(start, bar * 0.99, freq, pad_amp, 0.42, 0.48,
-                 harmonics=((1.0, 1.0), (2.0, 0.16), (3.0, 0.05)),
-                 pan=pans[note_index], echo=0.10, detune=0.0015)
-            if note_index == 0:
-                tone(start, bar * 0.99, freq * 0.5, pad_amp * 0.30,
-                     0.50, 0.55, pan=0.0, echo=0.06)
+            voice(start, bar * 1.01, freq, pad_amp,
+                  0.34, 0.52, pad_wave, pan=pans[note_index],
+                  echo=0.11, detune=0.0022, detune_mix=0.30)
+        voice(start, bar * 1.01, root * 2.0, pad_amp * 0.22,
+              0.42, 0.55, pad_wave, pan=0.0, echo=0.05)
 
-        bass_pattern = ((0.0, 1.15, 1.0), (1.5, 0.65, 0.72),
-                        (2.5, 1.0, 0.86), (3.5, 0.42, 0.58))
-        for offset, length, gain in bass_pattern:
-            freq = root * 1.4983 if offset == 2.5 else root
-            tone(start + beat * offset, beat * length,
-                 freq, bass_amp * gain, 0.012, 0.11,
-                 harmonics=((1.0, 1.0), (2.0, 0.22), (3.0, 0.05)))
+        style = track.get("bass_style", "lounge")
+        for offset, length, gain, multiple in BASS_PATTERNS.get(
+                style, BASS_PATTERNS["lounge"]):
+            voice(start + beat * offset, beat * length,
+                  root * multiple, bass_amp * gain,
+                  0.008, 0.10, bass_wave, echo=0.04)
 
-        arp = (chord[0] * 2, chord[1] * 2, chord[2] * 2, chord[1] * 2,
-               chord[0] * 4, chord[1] * 2, chord[2] * 2, chord[1] * 2)
-        for step, freq in enumerate(arp):
+        pattern = ARP_PATTERNS[(bar_index + int(track.get("seed", 0))) %
+                               len(ARP_PATTERNS)]
+        for step, note_index in enumerate(pattern):
             offset = step * beat * 0.5
             if step % 2:
                 offset += swing * beat * 0.5
-            tone(start + offset, beat * 0.42, freq, arp_amp,
-                 0.005, beat * 0.26,
-                 harmonics=((1.0, 1.0), (2.0, 0.28), (3.0, 0.08)),
-                 pan=-0.30 if step % 2 else 0.30, echo=0.46)
+            freq = chord[note_index % len(chord)] * 2.0
+            if bar_index % 4 == 3 and step in (3, 7):
+                freq *= 2.0
+            voice(start + offset, beat * 0.40, freq,
+                  arp_amp * (1.0 if step % 2 == 0 else 0.70),
+                  0.004, beat * 0.24, pluck_wave,
+                  pan=(-0.40 if step % 2 else 0.40),
+                  echo=0.40, detune=0.0015, detune_mix=0.18)
 
-        if index in (0, 2, 4, 6):
-            lead_notes = (
-                (0.0, 1.35, chord[2] * 2),
-                (1.5, 0.75, chord[1] * 2),
-                (2.5, 1.00, chord[0] * 2),
-            )
-            for offset, length, freq in lead_notes:
-                tone(start + beat * offset, beat * length * 0.94,
-                     freq, lead_amp, 0.05, beat * 0.30,
-                     harmonics=((1.0, 1.0), (2.0, 0.22), (3.0, 0.06)),
-                     pan=0.10, echo=0.55, detune=0.0012)
+        if bar_index % 2 == 0:
+            phrase = LEAD_PHRASES[
+                (int(track.get("seed", 0)) // 7 + bar_index // 2) %
+                len(LEAD_PHRASES)]
+            for offset, length, note_index in phrase:
+                if note_index >= len(chord):
+                    continue
+                voice(start + beat * offset, beat * length,
+                      chord[note_index] * 2.0, lead_amp,
+                      0.045, beat * 0.30, lead_wave,
+                      pan=0.08, echo=0.52, detune=0.0012,
+                      detune_mix=0.22, vibrato=0.0026, vibrato_rate=5.2)
+        elif bar_index in (1, 5):
+            voice(start + beat * 2.0, bar * 0.55,
+                  chord[1] * 2.0, lead_amp * 0.55,
+                  0.10, bar * 0.30, lead_wave,
+                  pan=-0.14, echo=0.55, detune=0.0010,
+                  detune_mix=0.20, vibrato=0.0020, vibrato_rate=4.6)
 
-        for beat_index in range(4):
-            at = start + beat_index * beat
-            if beat_index in (0, 2):
-                kick(at, 0.48 * drum_amp)
-            if drum_amp >= 0.40 and beat_index in (1, 3):
-                snare(at, 0.19 * drum_amp)
-            hat(at + beat * 0.5, 0.075 * drum_amp, pan=0.18)
-            if drum_amp >= 0.70:
-                hat(at + beat * 0.75, 0.034 * drum_amp, pan=-0.22)
+        if shimmer_amp > 0.0 and bar_index in (1, 3, 5, 7):
+            voice(start + beat * 2.0, bar * 0.75,
+                  chord[2] * 2.0, shimmer_amp,
+                  0.16, bar * 0.40, glass_wave,
+                  pan=(-0.22 if bar_index % 4 == 1 else 0.22),
+                  echo=0.58, detune=0.0015, detune_mix=0.25)
 
-    def add_echo(source, delay_seconds, feedback, gain):
+        drum_style = track.get("drum_style", "lounge")
+        if drum_style == "four":
+            kick_offsets = (0.0, 1.0, 2.0, 3.0)
+            snare_offsets = (1.0, 3.0)
+            hat_offsets = tuple(step * 0.5 for step in range(8))
+            open_offsets = (1.5, 3.5)
+            kick_gain = 0.44
+        elif drum_style == "half":
+            kick_offsets = (0.0,)
+            snare_offsets = (2.0,)
+            hat_offsets = (0.0, 1.0, 2.0, 3.0)
+            open_offsets = ()
+            kick_gain = 0.52
+        elif drum_style == "broken":
+            kick_offsets = (0.0, 0.75, 2.5)
+            snare_offsets = (1.0, 3.0)
+            hat_offsets = tuple(step * 0.5 for step in range(8))
+            open_offsets = (1.5,)
+            kick_gain = 0.46
+        else:
+            kick_offsets = (0.0, 2.5)
+            snare_offsets = (1.0, 3.0)
+            hat_offsets = tuple(step * 0.5 for step in range(8))
+            open_offsets = ()
+            kick_gain = 0.50
+
+        for offset in kick_offsets:
+            kick(start + beat * offset, kick_gain * drum_amp)
+        for offset in snare_offsets:
+            snare(start + beat * offset, 0.18 * drum_amp)
+            if track.get("clap"):
+                clap(start + beat * offset, 0.10 * drum_amp)
+        for offset in hat_offsets:
+            if offset == 0.0 and bar_index % 4 == 0:
+                ride(start, 0.10 * drum_amp)
+            hat(start + beat * offset,
+                0.068 * drum_amp * rng.uniform(0.82, 1.10),
+                pan=0.20)
+            if drum_amp > 0.60:
+                hat(start + beat * (offset + 0.25),
+                    0.030 * drum_amp * rng.uniform(0.75, 1.05),
+                    pan=-0.24)
+        for offset in open_offsets:
+            hat(start + beat * offset, 0.055 * drum_amp,
+                pan=-0.12, open_hat=True)
+
+        if bar_index % 4 == 3:
+            for step in range(4):
+                at = start + beat * (3.0 + step * 0.25)
+                if step % 2:
+                    tom(at, 0.10 * drum_amp, 105.0 + step * 14.0)
+                else:
+                    snare(at, 0.10 * drum_amp)
+                    if track.get("clap"):
+                        clap(at, 0.055 * drum_amp)
+
+    def add_pingpong(delay_seconds, feedback, gain):
         delay = int(delay_seconds * rate)
         if delay <= 0:
             return
         for index in range(delay, count):
-            source[index] += source[index - delay] * feedback
+            left_prev = send_l[index - delay]
+            right_prev = send_r[index - delay]
+            send_l[index] += right_prev * feedback
+            send_r[index] += left_prev * feedback
         for index in range(count):
-            value = source[index] * gain
-            buf[index * 2] += value * 0.85
-            buf[index * 2 + 1] += value * 0.67
+            buf[index * 2] += send_l[index] * gain
+            buf[index * 2 + 1] += send_r[index] * gain
 
-    add_echo(send, 0.27, 0.30, 0.55)
-    add_echo(send, 0.43, 0.22, 0.24)
+    add_pingpong(0.23, 0.30, 0.42)
+    add_pingpong(0.41, 0.18, 0.20)
 
-    # Avoid clicks when the loop restarts.
-    fade = max(1, int(rate * 0.02))
+    fade = max(1, int(rate * 0.018))
     for index in range(fade):
         gain = index / fade
         buf[index * 2] *= gain
@@ -1510,44 +1952,65 @@ def _synth_music(track):
 
 def _synth_roll():
     rate = AUDIO_RATE
-    dur = 0.30
+    dur = 0.42
     count = int(dur * rate)
+    buf = [0.0] * (count * 2)
     rng = random.Random(20261202)
-    buf = [0.0] * count
-    for click_index, offset in enumerate((0.0, 0.055, 0.115, 0.18)):
+    for click_index, offset in enumerate((0.0, 0.052, 0.108, 0.168, 0.235)):
         first = max(0, int(offset * rate))
-        last = min(count, int((offset + 0.11) * rate))
-        omega = 2.0 * math.pi * (180.0 + click_index * 41.0)
+        last = min(count, int((offset + 0.10) * rate))
+        freq = 190.0 + click_index * 39.0
+        phase = 0.0
+        previous = 0.0
+        pan = -0.42 + click_index * 0.21
+        gl = math.sqrt(max(0.0, (1.0 - pan) * 0.5))
+        gr = math.sqrt(max(0.0, (1.0 + pan) * 0.5))
         for index in range(first, last):
             t = index / rate - offset
-            env = math.exp(-t * 34.0) * min(1.0, t / 0.002)
             noise = rng.uniform(-1.0, 1.0)
-            ping = math.sin(omega * t) * 0.55
-            buf[index] += (0.24 if click_index == 0 else 0.15) * env * (noise * 0.65 + ping)
-    return buf, 1
+            high = noise - previous
+            previous = noise
+            env = math.exp(-t * (30.0 + click_index * 4.0)) * min(1.0, t / 0.002)
+            phase += 2.0 * math.pi * freq / rate
+            ping = math.sin(phase) * 0.52
+            value = env * (high * 0.62 + ping) * (0.26 if click_index == 0 else 0.17)
+            buf[index * 2] += value * gl
+            buf[index * 2 + 1] += value * gr
+    return buf, 2
 
 
 def _synth_chime(notes, step=0.085, tail=0.35):
     rate = AUDIO_RATE
     count = int((len(notes) * step + tail) * rate)
-    buf = [0.0] * count
-    for index, freq in enumerate(notes):
-        start = index * step
-        note_dur = tail + 0.16
+    buf = [0.0] * (count * 2)
+    for note_index, freq in enumerate(notes):
+        start = note_index * step
+        note_dur = tail + 0.22
         first = max(0, int(start * rate))
         last = min(count, int((start + note_dur) * rate))
         omega = 2.0 * math.pi * freq
+        pan = (-0.22 + 0.44 * (note_index / max(1, len(notes) - 1)))
+        gl = math.sqrt(max(0.0, (1.0 - pan) * 0.5))
+        gr = math.sqrt(max(0.0, (1.0 + pan) * 0.5))
         for frame in range(first, last):
             t = frame / rate - start
-            env = _audio_env(t, note_dur, 0.005, tail)
+            env = _audio_env(t, note_dur, 0.004, tail)
             value = (math.sin(omega * t)
-                     + 0.32 * math.sin(2.0 * omega * t)
-                     + 0.10 * math.sin(3.0 * omega * t))
-            buf[frame] += 0.24 * env * value
-    return buf, 1
+                     + 0.38 * math.sin(omega * 2.01 * t)
+                     + 0.16 * math.sin(omega * 3.02 * t)
+                     + 0.06 * math.sin(omega * 4.17 * t))
+            value *= 0.22 * env
+            buf[frame * 2] += value * gl
+            buf[frame * 2 + 1] += value * gr
+    # A short stereo sparkle tail keeps the effects from sounding dry.
+    delay = int(0.085 * rate)
+    for index in range(delay, count):
+        buf[index * 2] += buf[(index - delay) * 2 + 1] * 0.20
+        buf[index * 2 + 1] += buf[(index - delay) * 2] * 0.20
+    return buf, 2
 
 
-AUDIO_ASSET_TAG = "v2"
+AUDIO_ASSET_TAG = "v3"
 
 AUDIO_FILES = {}
 for _index in range(len(MUSIC_TRACKS)):
@@ -1976,6 +2439,30 @@ class RollForLuck:
         self._public_last_meta = 0.0
         self._lb_view = "world" if self.state.get("public_on", True) else "personal"
 
+        # Full save files are mirrored to a private cloud namespace. These
+        # flags keep that traffic off the Tk thread and separate from the
+        # public score board.
+        self._cloud_dirty = bool(self.state.get("public_owner"))
+        self._cloud_fetching = False
+        self._cloud_publishing = False
+        self._cloud_admin_fetching = False
+        self._cloud_resetting = False
+        self._cloud_last_fetch = 0.0
+        self._cloud_last_sync = 0.0
+        self._cloud_startup_sync = True
+        self._cloud_ready = False
+        self._cloud_hold_adopt = False
+        self._cloud_publish_reset_epoch = 0
+        self._cloud_status = ""
+        self._cloud_error = ""
+        self._cloud_manager_win = None
+        self._cloud_manager_list = None
+        self._cloud_manager_text = None
+        self._cloud_manager_status = None
+        self._cloud_manager_records = []
+        self._cloud_manager_path = ""
+        self._applying_global_reset = False
+
         self._owner_unlocked = False
         self._owner_password = ensure_owner_password()
         self._owner_password_path = OWNER_PASSWORD_PATH
@@ -2070,104 +2557,39 @@ class RollForLuck:
             # Fetch early so duplicate names are caught before the first
             # automatic publish of this session.
             self.root.after(1500, lambda: self._request_public_board(force=True))
+        if self._cloud_available():
+            self.root.after(1100, lambda: self._request_cloud_self(startup=True))
 
     # ------------------------------------------------------------------ save
     def load_state(self):
-        st = default_state()
         try:
             with open(SAVE_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError):
-            return st
-        if not isinstance(data, dict):
-            return st
-        for key in ("lp", "total_lp", "best"):
-            if key in data:
-                st[key] = _coerce_number(data[key])
-        for key in ("rolls", "rebirths"):
-            if key in data:
-                st[key] = _coerce_int(data[key])
-        if isinstance(data.get("fast"), bool):
-            st["fast"] = data["fast"]
-        for key in ("star_spin", "sound", "auto_on"):
-            if isinstance(data.get(key), bool):
-                st[key] = data[key]
-        for key, default in (("music_volume", DEFAULT_MUSIC_VOLUME),
-                             ("sfx_volume", DEFAULT_SFX_VOLUME)):
-            if key in data:
-                st[key] = max(0, min(100, _coerce_int(data[key], default)))
-        if "music_track" in data:
-            st["music_track"] = max(
-                0, min(len(MUSIC_TRACKS) - 1,
-                       _coerce_int(data["music_track"], 0)))
-        if data.get("color_mode") in ("random", "tier", "rainbow"):
-            st["color_mode"] = data["color_mode"]
-        if isinstance(data.get("admin_used"), bool):
-            st["admin_used"] = data["admin_used"]
-        if isinstance(data.get("public_on"), bool):
-            st["public_on"] = data["public_on"]
-        if "public_best" in data:
-            st["public_best"] = _coerce_number(data["public_best"])
-        if isinstance(data.get("public_name"), str):
-            st["public_name"] = " ".join(data["public_name"].split())[:USERNAME_MAX + 16]
-        if isinstance(data.get("public_key"), str):
-            st["public_key"] = public_safe_key(data["public_key"])
-        if isinstance(data.get("public_owner"), str):
-            st["public_owner"] = "".join(
-                ch for ch in data["public_owner"] if ch.isalnum())[:12]
-        if "public_season" in data:
-            st["public_season"] = max(0, _coerce_int(data["public_season"]))
-        if "last_reset_epoch" in data:
-            st["last_reset_epoch"] = max(0, _coerce_int(data["last_reset_epoch"]))
-        name = data.get("username")
-        if isinstance(name, str):
-            name = public_safe_name(name)
-            if name:
-                st["username"] = name
-        if isinstance(data.get("upgrades"), dict):
-            for key in UPGRADES:
-                val = data["upgrades"].get(key)
-                if isinstance(val, (int, float, str)):
-                    st["upgrades"][key] = _coerce_int(val)
-            # migrate the old save format if needed
-            if not st["upgrades"]["autoroll"] and data["upgrades"].get("auto"):
-                st["upgrades"]["autoroll"] = 1
-            # a stale fast flag must not skip animations before Fast Roll is bought
-            if st["fast"] and st["upgrades"]["fastroll"] <= 0:
-                st["fast"] = False
-        if isinstance(data.get("index"), dict):
-            for tier in TIERS:
-                cell = data["index"].get(tier["name"])
-                if isinstance(cell, dict):
-                    st["index"][tier["name"]]["count"] = _coerce_int(cell.get("count", 0))
-                    st["index"][tier["name"]]["best"] = _coerce_number(cell.get("best", 0))
-        raw_board = data.get("leaderboard")
-        if isinstance(raw_board, list):
-            entries = []
-            for item in raw_board[:LEADERBOARD_SIZE * 3]:
-                if not isinstance(item, dict):
-                    continue
-                value = _coerce_number(item.get("val"))
-                if value <= 0:
-                    continue
-                tier = _coerce_int(item.get("tier"))
-                tier = max(0, min(tier, len(TIERS) - 1))
-                try:
-                    when = float(item.get("when", 0) or 0)
-                except (TypeError, ValueError, OverflowError):
-                    when = 0.0
-                entries.append({"val": value, "tier": tier,
-                                "crit": bool(item.get("crit")), "when": when})
-            entries.sort(key=lambda e: (e["val"], e["crit"]), reverse=True)
-            st["leaderboard"] = entries[:LEADERBOARD_SIZE]
+            return default_state()
+        st = state_from_mapping(data)
+        if st["cloud_local_epoch"] <= 0:
+            try:
+                st["cloud_local_epoch"] = max(
+                    0, int(os.path.getmtime(SAVE_PATH)))
+            except OSError:
+                pass
         return st
 
     def save_state(self):
         try:
+            now = time.time()
+            if not self.state.get("cloud_local_epoch"):
+                self.state["cloud_local_epoch"] = int(now)
+            else:
+                self.state["cloud_local_epoch"] = max(
+                    _coerce_int(self.state.get("cloud_local_epoch", 0)),
+                    int(now))
             with open(SAVE_PATH, "w", encoding="utf-8") as f:
                 json.dump(self.state, f, indent=2, default=_json_default)
             self._dirty = False
-            self._last_save = time.time()
+            self._last_save = now
+            self._cloud_dirty = True
         except OSError:
             pass
 
@@ -2909,9 +3331,10 @@ class RollForLuck:
             with urllib.request.urlopen(req, timeout=8) as response:
                 payload = json.loads(response.read(500_000).decode("utf-8"))
             entries = parse_public_board(payload)
-            self._net_queue.put(("public_board", entries, ""))
+            marker = find_reset_marker(payload)
+            self._net_queue.put(("public_board", entries, "", marker))
         except Exception as exc:
-            self._net_queue.put(("public_board", None, str(exc)[:120]))
+            self._net_queue.put(("public_board", None, str(exc)[:120], None))
 
     def _public_publish_worker(self, name, value, score, text):
         try:
@@ -2939,8 +3362,8 @@ class RollForLuck:
         except Exception as exc:
             self._net_queue.put(("public_delete", name, str(exc)[:120]))
 
-    def _public_clear_worker(self):
-        """Owner-only: wipe every score on the shared board for every player."""
+    def _public_clear_worker(self, reset_epoch=0, nonce=""):
+        """Owner-only: wipe every score and leave a global reset marker."""
         try:
             req = urllib.request.Request(
                 PUBLIC_BOARD_CLEAR, headers={"User-Agent": "RollForLuck/1.0"})
@@ -2948,11 +3371,25 @@ class RollForLuck:
                 body = response.read(200).decode("utf-8", "replace").strip()
             if body and not body.upper().startswith("OK"):
                 raise RuntimeError(body[:120])
-            self._net_queue.put(("public_clear", True, ""))
+            if reset_epoch:
+                marker = encode_reset_marker(reset_epoch, nonce)
+                url = (f"{PUBLIC_BOARD_WRITE}/add/{PUBLIC_RESET_NAME}"
+                       f"/{int(reset_epoch)}/0/"
+                       f"{urllib.parse.quote(marker, safe='')}")
+                req = urllib.request.Request(
+                    url, headers={"User-Agent": "RollForLuck/1.0"})
+                with urllib.request.urlopen(req, timeout=12) as response:
+                    marker_body = response.read(
+                        200).decode("utf-8", "replace").strip()
+                if marker_body and not marker_body.upper().startswith("OK"):
+                    raise RuntimeError(marker_body[:120])
+            self._net_queue.put(("public_clear", True, "",
+                                 int(reset_epoch)))
         except Exception as exc:
-            self._net_queue.put(("public_clear", False, str(exc)[:120]))
+            self._net_queue.put(("public_clear", False, str(exc)[:120],
+                                 int(reset_epoch)))
 
-    def _clear_world_board(self):
+    def _clear_world_board(self, reset_epoch=0, nonce=""):
         """Start a board-wide clear. Returns False when it cannot be started."""
         if not PUBLIC_BOARD_ENABLED or self._public_clearing:
             return False
@@ -2964,7 +3401,9 @@ class RollForLuck:
         self._public_last_update = time.time()
         if self._chosen_tab == "leaderboard":
             self._refresh_leaderboard()
-        threading.Thread(target=self._public_clear_worker, daemon=True).start()
+        threading.Thread(
+            target=self._public_clear_worker,
+            args=(int(reset_epoch), str(nonce)), daemon=True).start()
         return True
 
     def _public_delete_async(self, key):
@@ -3102,6 +3541,7 @@ class RollForLuck:
             if kind == "public_board":
                 self._public_fetching = False
                 entries, error = message[1], message[2]
+                marker = message[3] if len(message) > 3 else None
                 if error:
                     self._public_error = " ".join(error.split())
                 else:
@@ -3115,6 +3555,11 @@ class RollForLuck:
                         # entry if we have one and ask for a fresh name.
                         self._public_dirty = False
                         self._resolve_public_name_conflict()
+                    if (isinstance(marker, dict)
+                            and _coerce_int(marker.get("epoch", 0))
+                            > _coerce_int(self.state.get("last_reset_epoch", 0))):
+                        self._apply_global_reset(
+                            marker.get("epoch", 0), source="world board")
                 if self._chosen_tab == "leaderboard":
                     self._refresh_leaderboard()
             elif kind == "public_publish":
@@ -3179,9 +3624,14 @@ class RollForLuck:
                     if str(key) == str(self._pending_public_delete or ""):
                         self._pending_public_delete = ""
             elif kind == "public_clear":
-                _, ok, error = message
+                _, ok, error = message[0], message[1], message[2]
+                marker_epoch = _coerce_int(message[3]) if len(message) > 3 else 0
                 self._public_clearing = False
                 if ok:
+                    if marker_epoch:
+                        self.state["last_reset_epoch"] = max(
+                            marker_epoch,
+                            _coerce_int(self.state.get("last_reset_epoch", 0)))
                     self._public_entries = []
                     self._public_loaded = True
                     self._public_last_update = time.time()
@@ -3195,6 +3645,713 @@ class RollForLuck:
                     self._public_error = " ".join(str(error).split())
                 if self._chosen_tab == "leaderboard":
                     self._refresh_leaderboard()
+            elif kind == "cloud_self":
+                _, startup, record, meta, error = message
+                self._cloud_fetching = False
+                self._cloud_startup_sync = False
+                if error:
+                    self._cloud_error = " ".join(str(error).split())
+                    self._cloud_status = "Cloud sync unavailable"
+                else:
+                    self._cloud_error = ""
+                    self._cloud_ready = True
+                    reset_epoch = _coerce_int(
+                        (meta or {}).get("reset_epoch", 0))
+                    if reset_epoch > _coerce_int(
+                            self.state.get("last_reset_epoch", 0)):
+                        self._apply_global_reset(
+                            reset_epoch, source="cloud vault")
+                        self._cloud_dirty = True
+                    else:
+                        revision = _coerce_int(
+                            (record or {}).get("updated_epoch", 0))
+                        synced = _coerce_int(
+                            self.state.get("cloud_synced_epoch", 0))
+                        local_epoch = _coerce_int(
+                            self.state.get("cloud_local_epoch", 0))
+                        adopt = False
+                        hold = bool(getattr(
+                            self, "_cloud_hold_adopt", False))
+                        if (record and isinstance(record.get("save"), dict)
+                                and revision > synced):
+                            if hold:
+                                # After a reset, only accept a newer admin
+                                # edit that was made on top of that reset.
+                                adopt = bool(record.get("edited_by_admin")) and (
+                                    _coerce_int(record.get("reset_epoch", 0))
+                                    >= _coerce_int(self.state.get(
+                                        "last_reset_epoch", 0)))
+                            elif startup and (record.get("edited_by_admin")
+                                              or local_epoch <= synced):
+                                adopt = True
+                        if adopt:
+                            self._apply_remote_cloud_save(record, revision)
+                            self._cloud_status = "Cloud save loaded"
+                        else:
+                            if not record or local_epoch > synced:
+                                self._cloud_dirty = True
+                            self._cloud_status = (
+                                "Cloud save current" if record
+                                else "Cloud save created")
+                self._cloud_manager_set_status(self._cloud_status,
+                                               MUTED if self._cloud_error
+                                               else ACCENT)
+            elif kind == "cloud_publish":
+                _, ok, revision, path, error = message
+                self._cloud_publishing = False
+                local_epoch = _coerce_int(
+                    self.state.get("cloud_local_epoch", 0))
+                snapshot = _coerce_int(getattr(
+                    self, "_cloud_publish_local_epoch", 0))
+                if ok:
+                    self.state["cloud_synced_epoch"] = max(
+                        _coerce_int(self.state.get("cloud_synced_epoch", 0)),
+                        _coerce_int(revision))
+                    current_reset = _coerce_int(
+                        self.state.get("last_reset_epoch", 0))
+                    reset_during_publish = (
+                        current_reset != _coerce_int(getattr(
+                            self, "_cloud_publish_reset_epoch", 0)))
+                    if reset_during_publish:
+                        # A reset happened while this older save was in
+                        # flight; the reset copy still has to be uploaded.
+                        self._cloud_hold_adopt = True
+                        self._cloud_dirty = True
+                    else:
+                        self._cloud_hold_adopt = False
+                        self._cloud_dirty = local_epoch > snapshot
+                    self._save_state_plain()
+                    self._cloud_last_sync = time.time()
+                    self._cloud_error = ""
+                    self._cloud_status = "Cloud save synced"
+                else:
+                    self._cloud_dirty = True
+                    self._cloud_error = " ".join(str(error).split())
+                    self._cloud_status = "Cloud upload failed"
+                self._cloud_manager_set_status(
+                    self._cloud_status,
+                    MUTED if self._cloud_error else ACCENT)
+            elif kind == "cloud_admin":
+                _, ok, records, error = message
+                self._cloud_admin_fetching = False
+                if ok:
+                    self._cloud_admin_apply_records(records or [])
+                else:
+                    self._cloud_manager_set_status(
+                        "Refresh failed: " + str(error)[:80], "#ffb3c1")
+            elif kind == "cloud_admin_save":
+                _, ok, path, revision, payload, error = message
+                if ok:
+                    self._cloud_manager_set_status(
+                        "Cloud save updated", "#b8ffd6")
+                    if path == self._cloud_self_path():
+                        self._apply_remote_cloud_save(payload, revision)
+                    self._cloud_admin_fetching = False
+                    self._cloud_admin_refresh()
+                else:
+                    self._cloud_manager_set_status(
+                        "Save failed: " + str(error)[:80], "#ffb3c1")
+            elif kind == "cloud_admin_delete":
+                _, ok, path, error = message
+                if ok:
+                    if path == self._cloud_self_path():
+                        self._cloud_dirty = True
+                    self._cloud_manager_set_status(
+                        "Cloud save deleted", ACCENT)
+                    self._cloud_admin_fetching = False
+                    self._cloud_admin_refresh()
+                else:
+                    self._cloud_manager_set_status(
+                        "Delete failed: " + str(error)[:80], "#ffb3c1")
+            elif kind == "cloud_reset":
+                _, ok, removed, error = message
+                self._cloud_resetting = False
+                if ok:
+                    self._cloud_dirty = True
+                    self._cloud_error = ""
+                    self.state["cloud_synced_epoch"] = 0
+                    self._cloud_status = f"Cloud reset: {removed} save(s) cleared"
+                    self._cloud_manager_set_status(
+                        self._cloud_status, ACCENT)
+                    self._cloud_admin_fetching = False
+                    self._cloud_admin_refresh()
+                else:
+                    self._cloud_error = " ".join(str(error).split())
+                    self._cloud_status = "Cloud reset incomplete"
+                    self._cloud_manager_set_status(
+                        self._cloud_error[:120], "#ffb3c1")
+
+    # ------------------------------------------------------------- cloud saves
+    def _cloud_available(self):
+        return (CLOUD_SAVES_ENABLED and bool(CLOUD_NAMESPACE and CLOUD_KEY)
+                and os.environ.get("RFL_DISABLE_CLOUD") != "1")
+
+    def _cloud_url(self, path):
+        if str(path).startswith("@"):
+            return f"{CLOUD_BASE}/{urllib.parse.quote(str(path)[1:], safe='/')}"
+        return f"{CLOUD_BASE}/{CLOUD_NAMESPACE}/{urllib.parse.quote(path, safe='/')}"
+
+    def _cloud_headers(self):
+        return {
+            "Content-Type": "application/json",
+            "X-Mantle-Key": CLOUD_KEY,
+            "User-Agent": "RollForLuck/1.0",
+        }
+
+    def _cloud_call(self, method, path, payload=None,
+                    timeout=CLOUD_REQUEST_TIMEOUT):
+        data = None
+        if payload is not None:
+            data = json.dumps(payload, default=_json_default).encode("utf-8")
+        req = urllib.request.Request(
+            self._cloud_url(path), data=data, method=method,
+            headers=self._cloud_headers())
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            raw = response.read(1_000_000)
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8", "replace"))
+
+    def _cloud_owner(self):
+        owner = "".join(
+            ch for ch in str(self.state.get("public_owner") or "")
+            if ch.isalnum())[:12]
+        if not owner:
+            owner = new_public_owner()
+            self.state["public_owner"] = owner
+            self._dirty = True
+        return owner
+
+    def _cloud_self_path(self):
+        return f"{CLOUD_PLAYER_ROOT}/{self._cloud_owner()}"
+
+    def _cloud_next_revision(self, minimum=0):
+        return max(int(time.time()), int(minimum) + 1)
+
+    def _request_cloud_self(self, startup=False):
+        if not self._cloud_available():
+            return False
+        now = time.time()
+        if self._cloud_fetching and now - self._cloud_last_fetch < 20:
+            return False
+        self._cloud_fetching = True
+        self._cloud_last_fetch = now
+        self._cloud_error = ""
+        self._cloud_startup_sync = self._cloud_startup_sync or bool(startup)
+        threading.Thread(target=self._cloud_fetch_self_worker,
+                         args=(bool(startup),), daemon=True).start()
+        return True
+
+    def _cloud_fetch_self_worker(self, startup):
+        record = None
+        meta = None
+        error = ""
+        try:
+            try:
+                meta = self._cloud_call("GET", CLOUD_META_PATH)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+            try:
+                record = self._cloud_call("GET", self._cloud_self_path())
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+        except Exception as exc:
+            error = " ".join(str(exc).split())[:160]
+        self._net_queue.put(("cloud_self", startup, record, meta, error))
+
+    def _cloud_publish(self, force=False):
+        if not self._cloud_available() or self._cloud_publishing:
+            return False
+        if not force and (not self._cloud_dirty or not self._cloud_ready):
+            return False
+        try:
+            owner = self._cloud_owner()
+        except Exception:
+            return False
+        if not owner:
+            return False
+        revision = self._cloud_next_revision(
+            _coerce_int(self.state.get("cloud_synced_epoch", 0)))
+        state_copy = json.loads(json.dumps(self.state, default=_json_default))
+        payload = {
+            "schema": CLOUD_SCHEMA,
+            "name": public_safe_name(self.state.get("username", "Player")),
+            "owner": owner,
+            "game_version": GAME_VERSION,
+            "updated_epoch": revision,
+            "edited_by_admin": False,
+            "reset_epoch": max(0, _coerce_int(
+                self.state.get("last_reset_epoch", 0))),
+            "save": state_copy,
+        }
+        self._cloud_publishing = True
+        self._cloud_dirty = False
+        self._cloud_last_sync = time.time()
+        self._cloud_publish_local_epoch = _coerce_int(
+            self.state.get("cloud_local_epoch", 0))
+        self._cloud_publish_reset_epoch = _coerce_int(
+            self.state.get("last_reset_epoch", 0))
+        self._cloud_error = ""
+        path = f"{CLOUD_PLAYER_ROOT}/{owner}"
+        threading.Thread(
+            target=self._cloud_publish_worker,
+            args=(path, payload, revision), daemon=True).start()
+        return True
+
+    def _cloud_publish_worker(self, path, payload, revision):
+        try:
+            response = self._cloud_call("POST", path, payload)
+            if not response.get("success"):
+                raise RuntimeError("the cloud store rejected the save")
+            self._net_queue.put(("cloud_publish", True, revision, path, ""))
+        except Exception as exc:
+            self._net_queue.put(("cloud_publish", False, revision, path,
+                                 " ".join(str(exc).split())[:160]))
+
+    def _cloud_tick(self, now):
+        if not self._cloud_available():
+            return
+        if (not self._cloud_fetching
+                and now - self._cloud_last_fetch >= CLOUD_REFRESH_SECONDS):
+            self._request_cloud_self()
+        if (self._cloud_dirty and not self._cloud_publishing
+                and now - self._cloud_last_sync >= CLOUD_SYNC_SECONDS):
+            self._cloud_publish()
+
+    def _save_state_plain(self):
+        """Write the local file without marking another cloud upload pending."""
+        try:
+            with open(SAVE_PATH, "w", encoding="utf-8") as f:
+                json.dump(self.state, f, indent=2, default=_json_default)
+            self._dirty = False
+            self._last_save = time.time()
+        except OSError:
+            pass
+
+    def _apply_remote_cloud_save(self, record, revision):
+        save = record.get("save") if isinstance(record, dict) else None
+        if not isinstance(save, dict):
+            return False
+        remote = state_from_mapping(save)
+        owner = self._cloud_owner()
+        remote["public_owner"] = owner
+        remote["cloud_synced_epoch"] = max(0, int(revision))
+        remote["cloud_local_epoch"] = max(0, int(revision))
+        remote["last_reset_epoch"] = max(
+            _coerce_int(self.state.get("last_reset_epoch", 0)),
+            _coerce_int(remote.get("last_reset_epoch", 0)))
+        self.state = remote
+        self._save_state_plain()
+        self._cloud_hold_adopt = False
+        self._cloud_dirty = False
+        self._cloud_last_sync = time.time()
+        self._cloud_status = "Loaded edited cloud save"
+        self._refresh_all()
+        if getattr(self, "_audio", None) is not None:
+            try:
+                self._audio.set_music_volume(self.state["music_volume"])
+                self._audio.set_sfx_volume(self.state["sfx_volume"])
+            except Exception:
+                pass
+        self._sync_music_track()
+        return True
+
+    def _apply_global_reset(self, epoch, source="cloud"):
+        epoch = max(0, _coerce_int(epoch))
+        if epoch <= _coerce_int(self.state.get("last_reset_epoch", 0)):
+            return False
+        if self._applying_global_reset:
+            return False
+        self._applying_global_reset = True
+        try:
+            self._wipe_progress(reset_epoch=epoch)
+            self._cloud_dirty = True
+            self._cloud_status = f"Applied owner reset from {source}"
+        finally:
+            self._applying_global_reset = False
+        return True
+
+    def _cloud_reset_async(self, epoch, nonce):
+        if not self._cloud_available() or self._cloud_resetting:
+            return False
+        self._cloud_resetting = True
+        self._cloud_error = ""
+        threading.Thread(
+            target=self._cloud_reset_worker,
+            args=(int(epoch), str(nonce)), daemon=True).start()
+        return True
+
+    def _cloud_reset_worker(self, epoch, nonce):
+        try:
+            listing = self._cloud_call(
+                "GET", f"@list/{CLOUD_NAMESPACE}")
+            paths = []
+            for item in listing.get("entries", []) or []:
+                path = str(item.get("path", "") or "")
+                if (path.startswith(CLOUD_PLAYER_ROOT + "/")
+                        and path != self._cloud_self_path()):
+                    paths.append(path)
+            revision = self._cloud_next_revision(epoch)
+            self._cloud_call("POST", CLOUD_META_PATH, {
+                "schema": CLOUD_SCHEMA,
+                "reset_epoch": int(epoch),
+                "nonce": nonce,
+                "updated_epoch": revision,
+            })
+            removed = 0
+            errors = []
+
+            def remove(path):
+                try:
+                    self._cloud_call("DELETE", path)
+                    return 0
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 404:
+                        return 0
+                    return 1
+                except Exception:
+                    return 1
+
+            if paths:
+                with ThreadPoolExecutor(max_workers=min(8, len(paths))) as pool:
+                    for result in pool.map(remove, paths):
+                        if result:
+                            errors.append(result)
+                        else:
+                            removed += 1
+            if errors:
+                raise RuntimeError(
+                    f"reset marker saved, but {len(errors)} cloud save(s) "
+                    "could not be deleted")
+            self._net_queue.put(("cloud_reset", True, removed, ""))
+        except Exception as exc:
+            self._net_queue.put(("cloud_reset", False, 0,
+                                 " ".join(str(exc).split())[:180]))
+
+    def _cloud_open_manager(self):
+        if not self._cloud_available():
+            messagebox.showinfo(
+                "Cloud saves",
+                "Cloud saving is disabled in this build.",
+                parent=self._admin_win or self.root)
+            return
+        win = self._cloud_manager_win
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.lift()
+                    win.focus_force()
+                    return
+            except tk.TclError:
+                pass
+        win = tk.Toplevel(self.root)
+        self._cloud_manager_win = win
+        win.title("Roll for Luck - Cloud Saves")
+        win.configure(bg=BG)
+        win.geometry("900x660")
+        win.minsize(760, 520)
+        win.transient(self.root)
+
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=14, pady=(12, 6))
+        tk.Label(head, text="CLOUD SAVES", font=("Segoe UI", 15, "bold"),
+                 bg=BG, fg=TEXT).pack(side="left")
+        self._cloud_manager_status = tk.Label(
+            head, text="Loading...", font=("Segoe UI", 9, "bold"),
+            bg=BG, fg=ACCENT)
+        self._cloud_manager_status.pack(side="right")
+
+        tools = tk.Frame(win, bg=BG)
+        tools.pack(fill="x", padx=14, pady=(0, 8))
+
+        def cloud_btn(parent, text, cmd, bg="#3a2b52", fg=TEXT):
+            return tk.Button(
+                parent, text=text, font=("Segoe UI", 9, "bold"), bd=0,
+                padx=9, pady=6, bg=bg, fg=fg, cursor="hand2",
+                activebackground="#4d3a6e", activeforeground=TEXT,
+                command=cmd)
+
+        cloud_btn(tools, "REFRESH", self._cloud_admin_refresh).pack(
+            side="left", padx=(0, 5))
+        cloud_btn(tools, "SYNC MY SAVE", self._cloud_sync_now).pack(
+            side="left", padx=(0, 5))
+        cloud_btn(tools, "RESET ALL PLAYERS", self._cloud_manager_reset_all,
+                  "#5a2436", "#ffb3c1").pack(side="left")
+        tk.Label(tools, text="Names are live cloud saves; edit the JSON directly.",
+                 font=("Segoe UI", 8), bg=BG, fg=MUTED).pack(
+            side="right")
+
+        split = tk.Frame(win, bg=BG)
+        split.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+
+        left = tk.Frame(split, bg=PANEL)
+        left.pack(side="left", fill="y", padx=(0, 8))
+        self._cloud_manager_list = tk.Listbox(
+            left, width=32, font=("Consolas", 9), bg="#10162a", fg=TEXT,
+            selectbackground="#4d3a6e", selectforeground="#ffffff",
+            bd=0, highlightthickness=0, activestyle="none")
+        lscroll = ttk.Scrollbar(left, orient="vertical",
+                                command=self._cloud_manager_list.yview)
+        self._cloud_manager_list.configure(yscrollcommand=lscroll.set)
+        self._cloud_manager_list.pack(side="left", fill="y", padx=(2, 0), pady=2)
+        lscroll.pack(side="right", fill="y")
+        self._cloud_manager_list.bind(
+            "<<ListboxSelect>>", self._cloud_manager_select)
+
+        right = tk.Frame(split, bg=PANEL)
+        right.pack(side="left", fill="both", expand=True)
+        self._cloud_manager_text = tk.Text(
+            right, font=("Consolas", 9), bg="#10162a", fg=TEXT,
+            insertbackground=TEXT, bd=0, relief="flat", wrap="none",
+            undo=True)
+        tscroll = ttk.Scrollbar(right, orient="vertical",
+                                command=self._cloud_manager_text.yview)
+        hscroll = ttk.Scrollbar(right, orient="horizontal",
+                                command=self._cloud_manager_text.xview)
+        self._cloud_manager_text.configure(
+            yscrollcommand=tscroll.set, xscrollcommand=hscroll.set)
+        tscroll.pack(side="right", fill="y")
+        hscroll.pack(side="bottom", fill="x")
+        self._cloud_manager_text.pack(fill="both", expand=True, padx=2, pady=2)
+
+        actions = tk.Frame(win, bg=BG)
+        actions.pack(fill="x", padx=14, pady=(0, 12))
+        cloud_btn(actions, "SAVE SELECTED JSON", self._cloud_manager_save,
+                  "#244d3a", "#b8ffd6").pack(side="left", padx=(0, 5))
+        cloud_btn(actions, "DELETE SELECTED", self._cloud_manager_delete,
+                  "#5a2436", "#ffb3c1").pack(side="left", padx=(0, 5))
+        cloud_btn(actions, "COPY JSON", self._cloud_manager_copy).pack(
+            side="left")
+        tk.Label(actions, text="Reset deletes every cloud save and clears the world board.",
+                 font=("Segoe UI", 8), bg=BG, fg=MUTED).pack(side="right")
+
+        win.protocol("WM_DELETE_WINDOW", self._cloud_close_manager)
+        self._cloud_admin_fetching = False
+        self._cloud_admin_refresh()
+
+    def _cloud_close_manager(self):
+        if self._cloud_manager_win is not None:
+            try:
+                self._cloud_manager_win.destroy()
+            except tk.TclError:
+                pass
+            self._cloud_manager_win = None
+        self._cloud_manager_list = None
+        self._cloud_manager_text = None
+        self._cloud_manager_status = None
+
+    def _cloud_manager_set_status(self, text, color=ACCENT):
+        try:
+            if self._cloud_manager_status is not None:
+                self._cloud_manager_status.configure(text=text, fg=color)
+        except tk.TclError:
+            pass
+
+    def _cloud_admin_refresh(self):
+        if not self._cloud_available() or self._cloud_admin_fetching:
+            return
+        self._cloud_admin_fetching = True
+        self._cloud_manager_set_status("Syncing...", MUTED)
+        threading.Thread(target=self._cloud_admin_list_worker,
+                         daemon=True).start()
+
+    def _cloud_admin_list_worker(self):
+        try:
+            listing = self._cloud_call(
+                "GET", f"@list/{CLOUD_NAMESPACE}")
+            entries = []
+            for item in listing.get("entries", []) or []:
+                path = str(item.get("path", "") or "")
+                if path.startswith(CLOUD_PLAYER_ROOT + "/"):
+                    entries.append((path, int(item.get("updated_at", 0) or 0)))
+
+            def fetch(item):
+                path, updated = item
+                try:
+                    data = self._cloud_call("GET", path)
+                    return {"path": path, "updated_at": updated,
+                            "data": data, "error": ""}
+                except Exception as exc:
+                    return {"path": path, "updated_at": updated,
+                            "data": None,
+                            "error": " ".join(str(exc).split())[:120]}
+
+            records = []
+            if entries:
+                with ThreadPoolExecutor(max_workers=min(8, len(entries))) as pool:
+                    records = list(pool.map(fetch, entries))
+            records.sort(key=lambda r: (
+                str((r.get("data") or {}).get("name", r["path"])).casefold(),
+                r["path"]))
+            self._net_queue.put(("cloud_admin", True, records, ""))
+        except Exception as exc:
+            self._net_queue.put(("cloud_admin", False, [],
+                                 " ".join(str(exc).split())[:180]))
+
+    def _cloud_admin_apply_records(self, records):
+        self._cloud_manager_records = records
+        listing = self._cloud_manager_list
+        if listing is None:
+            return
+        listing.delete(0, "end")
+        for record in records:
+            data = record.get("data") or {}
+            name = str(data.get("name") or "Player")
+            owner = str(data.get("owner") or
+                        record.get("path", "").rsplit("/", 1)[-1])
+            stamp = _coerce_int(record.get("updated_at", 0)) // 1000
+            when = time.strftime("%d %b %H:%M", time.localtime(stamp)) if stamp else "?"
+            if record.get("error"):
+                label = f"! {name} [{owner}]"
+            else:
+                label = f"{name} [{owner}]  {when}"
+            listing.insert("end", label)
+        self._cloud_manager_set_status(
+            f"{len(records)} cloud save(s)", ACCENT)
+
+    def _cloud_manager_select(self, event=None):
+        listing = self._cloud_manager_list
+        text = self._cloud_manager_text
+        if listing is None or text is None:
+            return
+        try:
+            selected = listing.curselection()
+        except tk.TclError:
+            return
+        if not selected:
+            return
+        index = int(selected[0])
+        if index < 0 or index >= len(self._cloud_manager_records):
+            return
+        record = self._cloud_manager_records[index]
+        self._cloud_manager_path = record.get("path", "")
+        data = record.get("data")
+        text.delete("1.0", "end")
+        if data is None:
+            text.insert("1.0", record.get("error", "The save could not be loaded."))
+        else:
+            text.insert("1.0", json.dumps(data, indent=2,
+                                          default=_json_default))
+        self._cloud_manager_set_status(
+            f"Viewing {self._cloud_manager_path}", MUTED)
+
+    def _cloud_manager_payload(self):
+        text = self._cloud_manager_text
+        path = self._cloud_manager_path
+        if text is None or not path:
+            raise ValueError("Select a cloud save first.")
+        raw = text.get("1.0", "end-1c").strip()
+        if not raw:
+            raise ValueError("The JSON editor is empty.")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("The cloud save must be a JSON object.")
+        if isinstance(data.get("save"), dict):
+            save_data = data["save"]
+        elif any(k in data for k in ("lp", "upgrades", "username")):
+            save_data = data
+            data = {}
+        else:
+            raise ValueError("The JSON must contain a 'save' object.")
+        state = state_from_mapping(save_data)
+        previous = 0
+        for record in self._cloud_manager_records:
+            if record.get("path") == path:
+                previous = _coerce_int(
+                    (record.get("data") or {}).get("updated_epoch", 0))
+                break
+        revision = self._cloud_next_revision(previous)
+        owner = path.rsplit("/", 1)[-1]
+        payload = {
+            "schema": CLOUD_SCHEMA,
+            "name": public_safe_name(state.get("username", "Player")),
+            "owner": owner,
+            "game_version": GAME_VERSION,
+            "updated_epoch": revision,
+            "edited_by_admin": True,
+            "reset_epoch": max(
+                _coerce_int(data.get("reset_epoch", 0)),
+                _coerce_int(state.get("last_reset_epoch", 0))),
+            "save": json.loads(json.dumps(state, default=_json_default)),
+        }
+        return path, payload, revision
+
+    def _cloud_manager_save(self):
+        try:
+            path, payload, revision = self._cloud_manager_payload()
+        except (ValueError, TypeError) as exc:
+            messagebox.showerror("Cloud save", str(exc)[:300],
+                                 parent=self._cloud_manager_win or self.root)
+            return
+        self._cloud_manager_set_status("Saving...", MUTED)
+        threading.Thread(
+            target=self._cloud_admin_save_worker,
+            args=(path, payload, revision), daemon=True).start()
+
+    def _cloud_admin_save_worker(self, path, payload, revision):
+        try:
+            response = self._cloud_call("POST", path, payload)
+            if not response.get("success"):
+                raise RuntimeError("the cloud store rejected the save")
+            self._net_queue.put(("cloud_admin_save", True, path, revision,
+                                 payload, ""))
+        except Exception as exc:
+            self._net_queue.put(("cloud_admin_save", False, path, revision,
+                                 payload, " ".join(str(exc).split())[:180]))
+
+    def _cloud_manager_delete(self):
+        path = self._cloud_manager_path
+        if not path:
+            messagebox.showinfo("Cloud save", "Select a cloud save first.",
+                                parent=self._cloud_manager_win or self.root)
+            return
+        if not messagebox.askyesno(
+                "Delete cloud save",
+                f"Delete this cloud save permanently?\n\n{path}\n\n"
+                "The player's local save is not changed until they sync again.",
+                parent=self._cloud_manager_win or self.root):
+            return
+        self._cloud_manager_set_status("Deleting...", MUTED)
+        threading.Thread(target=self._cloud_admin_delete_worker,
+                         args=(path,), daemon=True).start()
+
+    def _cloud_admin_delete_worker(self, path):
+        try:
+            self._cloud_call("DELETE", path)
+            self._net_queue.put(("cloud_admin_delete", True, path, ""))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                self._net_queue.put(("cloud_admin_delete", True, path, ""))
+            else:
+                self._net_queue.put(("cloud_admin_delete", False, path,
+                                     str(exc)[:160]))
+        except Exception as exc:
+            self._net_queue.put(("cloud_admin_delete", False, path,
+                                 " ".join(str(exc).split())[:160]))
+
+    def _cloud_manager_copy(self):
+        text = self._cloud_manager_text
+        if text is None:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text.get("1.0", "end-1c"))
+            self.root.update_idletasks()
+        except tk.TclError:
+            return
+        self._cloud_manager_set_status("JSON copied", ACCENT)
+
+    def _cloud_sync_now(self):
+        self._cloud_dirty = True
+        if self._cloud_publish(force=True):
+            self._cloud_manager_set_status("Syncing my save...", MUTED)
+        else:
+            self._cloud_manager_set_status("Sync already running", MUTED)
+
+    def _cloud_manager_reset_all(self):
+        self.admin_reset_all_players()
 
     def _refresh_username_ui(self):
         name = self.state.get("username", "Player")
@@ -5180,7 +6337,7 @@ class RollForLuck:
         self.index_head.configure(
             text=f"📖 Discovered {found}/{total}  ({int(found / total * 100)}%)")
 
-    def _wipe_progress(self):
+    def _wipe_progress(self, reset_epoch=None):
         """Erase every bit of progress while keeping identity and settings."""
         kept_name = public_safe_name(self.state.get("username", "Player"))
         kept_owner = (str(self.state.get("public_owner") or "")
@@ -5229,7 +6386,16 @@ class RollForLuck:
         self.state["music_track"] = kept_music_track
         self.state["star_spin"] = kept_star
         self.state["color_mode"] = kept_color
-        self.state["last_reset_epoch"] = int(time.time())
+        self.state["last_reset_epoch"] = int(
+            reset_epoch if reset_epoch is not None else time.time())
+        self.state["cloud_synced_epoch"] = 0
+        self.state["cloud_local_epoch"] = 0
+        if reset_epoch is not None:
+            self._public_entries = []
+        # Do not adopt the old cloud save while the fresh local save has not
+        # been uploaded yet; a periodic fetch could otherwise undo the reset.
+        self._cloud_hold_adopt = True
+        self._cloud_dirty = True
         self._public_dirty = False
         self._public_name_conflict = False
         self._public_loaded = False
@@ -5267,7 +6433,7 @@ class RollForLuck:
         self._wipe_progress()
 
     def owner_force_reset(self):
-        """Owner-only reset: local progress and the shared world board."""
+        """Owner-only reset: local progress, cloud saves and world board."""
         if not self._owner_unlocked:
             return
         name = self.state.get("username", "Player")
@@ -5277,15 +6443,22 @@ class RollForLuck:
             f"Player name kept: {name}\n"
             "LP, upgrades, rebirths, index, rolls, best and personal "
             "leaderboard are erased.\n\n"
-            "⚠ The entire world leaderboard is cleared for ALL players, "
-            "not just this save.\n\n"
+            "⚠ Every online cloud save and the entire world leaderboard "
+            "are cleared for ALL players, not just this save.\n\n"
             "This cannot be undone.",
             parent=self._admin_win or self.root,
         ):
             return
-        self._wipe_progress()
-        self._clear_world_board()
+        epoch = max(int(time.time()),
+                    _coerce_int(self.state.get("last_reset_epoch", 0)) + 1)
+        nonce = secrets.token_hex(8)
+        self._wipe_progress(reset_epoch=epoch)
+        board_started = self._clear_world_board(epoch, nonce)
+        cloud_started = self._cloud_reset_async(epoch, nonce)
         self._admin_refresh_status()
+        self._cloud_manager_set_status(
+            "Resetting everyone..." if (board_started or cloud_started)
+            else "Local reset complete", MUTED)
 
     def _refresh_all(self):
         self._refresh_stats()
@@ -5333,6 +6506,7 @@ class RollForLuck:
 
     def close_admin(self):
         self._owner_unlocked = False
+        self._cloud_close_manager()
         if self._admin_win is not None:
             try:
                 self._admin_win.destroy()
@@ -5473,7 +6647,7 @@ class RollForLuck:
         btn(body, "REPUBLISH BEST", self.admin_republish_best, 26).pack(
             fill="x", pady=(2, 2))
         clear_all = tk.Button(
-            body, text="☠ RESET ALL PLAYERS — CLEAR WORLD BOARD",
+            body, text="☠ RESET ALL PLAYERS — EVERYWHERE",
             font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=7,
             bg="#5a2436", fg="#ffb3c1", cursor="hand2",
             activebackground="#7a3048", activeforeground="#ffffff",
@@ -5481,8 +6655,25 @@ class RollForLuck:
         clear_all.pack(fill="x", pady=(2, 3))
         tk.Label(
             body,
-            text=("Wipes every score for every player. Your local save is "
-                  "kept; everyone starts again at zero on the world board."),
+            text=("Wipes local progress, every online cloud save and the "
+                  "world board. Names are kept. Other players reset when "
+                  "they next sync."),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480,
+        ).pack(fill="x", pady=(0, 2))
+
+        section("PRIVATE CLOUD SAVES")
+        tk.Label(
+            body, text=(self._cloud_status or "Full saves sync automatically."),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480).pack(fill="x", pady=(1, 2))
+        btn(body, "MANAGE CLOUD SAVES", self._cloud_open_manager, 26).pack(
+            fill="x", pady=(2, 2))
+        tk.Label(
+            body,
+            text=("View every player's JSON, edit or delete a save, and sync "
+                  "your own save immediately. Cloud records are private and "
+                  "never appear on the public board."),
             font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
             justify="left", wraplength=480,
         ).pack(fill="x", pady=(0, 2))
@@ -5765,47 +6956,34 @@ class RollForLuck:
         self._admin_apply(disqualify=False)
 
     def admin_reset_all_players(self):
-        """Owner-only: clear the shared leaderboard for every player."""
-        if not self._owner_unlocked:
+        """Owner-only: reset local, cloud and world progress for every player."""
+        if not self._owner_unlocked or self._applying_global_reset:
             return
-        if not PUBLIC_BOARD_ENABLED:
+        if not PUBLIC_BOARD_ENABLED and not self._cloud_available():
             messagebox.showinfo(
                 "Reset all players",
-                "The public world board is disabled in this build.",
+                "Online boards and cloud saves are disabled in this build.",
                 parent=self._admin_win or self.root)
-            return
-        if self._public_clearing:
             return
         if not messagebox.askyesno(
                 "Reset all players",
-                "Clear EVERY player's score from the world leaderboard?\n\n"
-                "This cannot be undone. Your local save and player name are "
-                "kept, but everyone starts again from zero on the world board.",
+                "Reset EVERY player's progress everywhere?\n\n"
+                "Your local save, every online cloud save, and the entire "
+                "world leaderboard will be wiped. Names are kept.\n\n"
+                "Other players reset automatically when they next sync. "
+                "This cannot be undone.",
                 parent=self._admin_win or self.root):
             return
-        best = _coerce_number(self.state.get("best", 0))
-        owner = str(self.state.get("public_owner") or "")
-        name = public_safe_name(self.state.get("username", "Player"))
-        key = public_entry_key(name, owner) if best > 0 else ""
-        # Mark the current best as already published so the automatic uploader
-        # does not instantly put this save back on the cleared board. A new
-        # personal best will publish normally.
-        self.state["public_best"] = best if key else 0
-        self.state["public_name"] = key
-        self.state["public_key"] = key
-        self.state["public_season"] = season_index()
-        self._public_name_conflict = False
-        self._public_dirty = False
-        self._public_publish_error = ""
-        self._dirty = True
-        self.save_state()
-        if not self._clear_world_board():
-            messagebox.showinfo(
-                "Reset all players",
-                "The world board could not be cleared right now. Try again shortly.",
-                parent=self._admin_win or self.root)
-            return
+        epoch = max(int(time.time()),
+                    _coerce_int(self.state.get("last_reset_epoch", 0)) + 1)
+        nonce = secrets.token_hex(8)
+        self._wipe_progress(reset_epoch=epoch)
+        board_started = self._clear_world_board(epoch, nonce)
+        cloud_started = self._cloud_reset_async(epoch, nonce)
         self._admin_refresh_status()
+        self._cloud_manager_set_status(
+            "Resetting everyone..." if (board_started or cloud_started)
+            else "Local reset complete", MUTED)
 
     def admin_refresh_board(self):
         self._public_last_fetch = 0.0
@@ -6032,6 +7210,7 @@ class RollForLuck:
                 self._refresh_upgrade_cards()
             now = time.time()
             self._public_tick(now)
+            self._cloud_tick(now)
             if self._dirty and now - self._last_save > 1.5:
                 self.save_state()
         except tk.TclError:

@@ -13,9 +13,11 @@ python roll_for_luck.py
 On Windows the game relaunches itself under `pythonw.exe`, so no console
 window stays open. There are no third-party dependencies.
 
-Progress is stored next to the game in `roll_for_luck_save.json`. Player names
-are preserved by every reset, including the owner force reset, and duplicate
-names are refused while the shared board is active.
+Progress is stored next to the game in `roll_for_luck_save.json` and mirrored
+to a private online save vault. Player names are preserved by every reset,
+including the owner force reset, and duplicate names are refused while the
+shared board is active. The owner can open the cloud manager to inspect every
+player's full JSON save, edit or delete one, and reset every player at once.
 
 ## Features
 
@@ -32,7 +34,7 @@ names are refused while the shared board is active.
 - Upgrades, bulk rebirths, a permanent roll index, and a personal leaderboard.
   Rebirth luck has diminishing returns, so a huge bulk rebirth cannot turn
   normal progress into an instant thousand-digit score.
-- Six original synthesised music tracks with a rotating playlist, plus a
+- Eight original 44.1 kHz stereo tracks with a rotating playlist, plus a
   separate SFX slider, volume mixing, skip, and pause controls. The soundtrack
   is generated locally on first launch and cached in `roll_for_luck_audio/`.
 - Shared world leaderboard with five-week seasons and a visible next-reset
@@ -40,6 +42,9 @@ names are refused while the shared board is active.
   while reading the world board remains available.
 - Unique player names per season. A name already claimed by another player is
   refused before it can be published.
+- Private cloud saves: full save JSONs sync automatically, are never shown on
+  the public board, and can be viewed, edited, deleted or globally reset from
+  the owner panel.
 - Settings for public sharing, star animation, music/SFX volume, Fast mode, and
   more.
 
@@ -60,8 +65,15 @@ excluded from Git, so it is never uploaded.
 Admin tools include LP presets, stat editors, bulk upgrades, tier discovery,
 name and leaderboard tools, world-board controls, save backups, save-folder
 shortcuts, and an owner force reset that keeps the player's name. The owner
-force reset also clears the entire shared world board for every player, not
-just this save's entry.
+force reset also clears the entire shared world board and every online cloud
+save, not just this save's entry.
+
+The **Manage Cloud Saves** window lists every player's save by name, shows the
+full JSON in an editor, and supports saving changes, deleting a save, syncing
+your own save immediately, and resetting all players everywhere. A cloud edit
+is applied the next time that player launches the game. A global reset also
+leaves a reset marker, so running games wipe their local progress when they
+next sync.
 
 Cheats mark the save as `admin_used`, which disables future world-board
 publishing from that save. Clear, rule-abiding progress is required to appear
