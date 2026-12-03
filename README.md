@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.2.2** — a single-file dice clicker game for Windows, built with
+Version **0.2.3** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 

@@ -49,7 +49,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.2.2"
+GAME_VERSION = "0.2.3"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -5959,7 +5959,7 @@ class RollForLuck:
                 val = max(val, TIER_FLOOR_VALUE)
 
         crit = bool(self._force_crit)
-        if not crit:
+        if not crit and not forced:
             crit_chance = self._crit_chance()
             crit = crit_chance > 0 and random.random() < crit_chance
         if crit:
@@ -5973,7 +5973,7 @@ class RollForLuck:
                 pass
 
         jackpot = bool(self._force_jackpot)
-        if not jackpot:
+        if not jackpot and not forced:
             jackpot_chance = self._jackpot_chance()
             jackpot = jackpot_chance > 0 and random.random() < jackpot_chance
         if jackpot:
@@ -7527,6 +7527,13 @@ class RollForLuck:
         if result is None:
             result = self._last_result
         self._fly_tier = result["tier"] if result is not None else 0
+        # Put every letter at its starting offset before the overlay appears,
+        # so there is no one-frame flash at the final position.
+        for i, (lbl, bx, by) in enumerate(self._result_text_base):
+            direction = -1.0 if i % 2 == 0 else 1.0
+            drift = (i % 5) - 2
+            lbl.place(x=bx + int(round(drift * 7)),
+                      y=by + int(round(direction * 118)))
         self._fly_start = time.perf_counter()
         self._fly_job = self.root.after(16, self._fly_step)
 

@@ -1,5 +1,5 @@
 {
-  "version": "0.2.2",
+  "version": "0.2.3",
   "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
-  "notes": "Animation overhaul: letter-by-letter result text, a tsunami-and-golden-die critical cutscene, a volcano-meteor x100 jackpot cutscene that ends in a rainbow die, polished stars and dice, plus admin Force Crit and Force Jackpot controls."
+  "notes": "Polish patch for the animation update: forced admin values stay exact unless Force Crit or Force Jackpot is armed, and result text now starts off-screen so the letter fly-in never flashes at its final position."
 }
