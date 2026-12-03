@@ -1,5 +1,5 @@
 {
-  "version": "0.2.7",
+  "version": "0.2.8",
   "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
-  "notes": "Hard Mode balance: lower tier rewards, steeper upgrade and rebirth costs (15M per rebirth), slower luck growth, rarer crits and jackpots, and weaker crit/combo/multi bonuses. Multi Roll rainbow and gold dice are unchanged."
+  "notes": "Combo rework: chain bonuses use diminishing returns and cap at +75% LP with a 4-second window. The admin panel now has ADMIN and OWNER tabs: the local admin key opens cheat tools, while the owner password file unlocks cloud saves and global resets."
 }

@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.2.7** — a single-file dice clicker game for Windows, built with
+Version **0.2.8** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -51,7 +51,9 @@ player's full JSON save, edit or delete one, and reset every player at once.
   - **RAINBOW** animates the full spectrum.
 - Hard Mode economy: tier rewards are lower, upgrade and rebirth costs are
   much steeper, luck grows more slowly, and crits and jackpots are rarer.
-  A fresh run is a long climb instead of a quick sprint.
+  Combo chains use diminishing returns and cap at +75% LP instead of +200%,
+  with a shorter 4-second chain window. A fresh run is a long climb instead
+  of a quick sprint.
 - 17 permanent upgrades across Core Luck, Automation, Multi & Combo, and
   Prestige. Combo chains, tier floors, critical power, golden crits, jackpots,
   overclocked auto rolls, and rebirth mastery turn a lucky run into a build.
@@ -71,7 +73,7 @@ player's full JSON save, edit or delete one, and reset every player at once.
   refused before it can be published.
 - Private cloud saves: full save JSONs sync automatically, are never shown on
   the public board, and can be viewed, edited, deleted or globally reset from
-  the owner panel.
+  the owner tab of the admin panel.
 - Automatic updates from GitHub with a built-in version check. Outdated copies
   can still read the world board, but all world-leaderboard uploads are paused
   until the update is installed. The game warns before downloading, keeps the
@@ -89,27 +91,29 @@ player's full JSON save, edit or delete one, and reset every player at once.
 | --- | --- |
 | Click **ROLL** | Roll the dice |
 | Enter | Roll (while not editing a text field) |
-| `Ctrl+Shift+A` | Open the owner/admin panel |
+| `Ctrl+Shift+A` | Open the admin panel |
 
-## Owner / admin panel
+## Admin panel
 
-The owner panel is protected by a strong password stored locally in
-`roll_for_luck_owner_password.txt`. The file is generated on first use and is
-excluded from Git, so it is never uploaded.
+The admin panel opens with a simple local admin key: `notmypassword123`.
+Press `Ctrl+Shift+A` and enter the key. Admin tools include LP presets, stat
+editors, bulk upgrades, tier discovery, name and leaderboard tools, world-board
+controls, save backups, save-folder shortcuts, and **Force Crit** / **Force
+Jackpot** cinematic rolls. The effect disarms automatically after that roll.
 
-Admin tools include LP presets, stat editors, bulk upgrades, tier discovery,
-name and leaderboard tools, world-board controls, save backups, save-folder
-shortcuts, and an owner force reset that keeps the player's name. The owner
-force reset also clears the entire shared world board and every online cloud
-save, not just this save's entry. **Force Crit** and **Force Jackpot** arm one
-cinematic roll each; the effect disarms automatically after that roll.
+The panel has two tabs. **ADMIN** holds the stat and save tools. **OWNER** is
+locked until you enter the owner password stored in
+`roll_for_luck_owner_password.txt` (generated next to the game on first launch).
+The admin key never unlocks owner tools.
 
-The **Manage Cloud Saves** window lists every player's save by name, shows the
-full JSON in an editor, and supports saving changes, deleting a save, syncing
-your own save immediately, and resetting all players everywhere. A cloud edit
-is applied the next time that player launches the game. A global reset also
-leaves a reset marker, so running games wipe their local progress when they
-next sync.
+Owner tools include the **Manage Cloud Saves** window and every global reset.
+The cloud manager lists every player's save by name, shows the full JSON in an
+editor, and supports saving changes, deleting a save, syncing your own save
+immediately, and resetting all players everywhere. The force reset keeps the
+player's name but clears local progress, the entire shared world board, and
+every online cloud save. A cloud edit is applied the next time that player
+launches the game. A global reset also leaves a reset marker, so running games
+wipe their local progress when they next sync.
 
 Cheats mark the save as `admin_used`, which disables future world-board
 publishing from that save. Clear, rule-abiding progress is required to appear
@@ -132,8 +136,8 @@ To upload the latest changes, run:
 ```
 
 The script tracks `roll_for_luck.py`, `version.json`, `README.md`,
-`.gitignore`, and itself. It refuses to publish the save file or the owner
-password. Bump `GAME_VERSION` in the game and `version` in `version.json`
+`.gitignore`, and itself. It refuses to publish the save file. Bump
+`GAME_VERSION` in the game and `version` in `version.json`
 together when publishing an update; the game reads the manifest from `main`. Every update is
 committed and pushed to the `main` branch. Routine updates only require Git and
 the saved Windows Git credential; GitHub CLI (`gh`) is needed only when the

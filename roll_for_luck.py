@@ -40,6 +40,9 @@ except Exception:  # pragma: no cover - non-Windows
     winsound = None
 
 SAVE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "roll_for_luck_save.json")
+# Everyone with the admin key can open the admin tab. Owner tools, cloud
+# management and global resets stay behind the local owner password file.
+ADMIN_PASSWORD = "notmypassword123"
 OWNER_PASSWORD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "roll_for_luck_owner_password.txt",
@@ -49,7 +52,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.2.7"
+GAME_VERSION = "0.2.8"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -153,9 +156,9 @@ MULTI_LP_STEP = 0.10           # +10% LP per Multi Roll level (starts at 1.10x)
 TIER_FLOOR_CHANCE = 0.0018     # 0.18% per level to floor a roll at Mythic
 TIER_FLOOR_VALUE = 50_001
 GOLD_CRIT_PER_LEVEL = 0.22     # +22% LP from crits per level
-COMBO_PER_LEVEL = 0.008        # +0.8% LP per combo step per level
-COMBO_CAP = 2.0                # combo can add at most +200% LP
-COMBO_WINDOW = 5.0             # seconds before the combo chain resets
+COMBO_PER_LEVEL = 0.004        # +0.4% LP per chain step per level (log scale)
+COMBO_CAP = 0.75               # combo can add at most +75% LP
+COMBO_WINDOW = 4.0             # seconds before the combo chain resets
 OVERCLOCK_STEP = 0.87          # auto interval multiplier per level
 AUTO_INTERVAL_FLOOR = 0.18
 REBIRTH_MASTERY_PER_LEVEL = 0.10
@@ -585,7 +588,7 @@ UPGRADES = {
     "autoluck":      {"name": "🌙 Auto Luck", "desc": "Auto rolls gain +0.035 luck curve per level. Requires Auto Roller.", "base": 7_000, "growth": 2.12, "max": 20},
     "tierfloor":     {"name": "🎖 Tier Floor", "desc": "0.18% chance per level to turn any roll into at least a Mythic (50K).", "base": 45_000, "growth": 2.18, "max": 40},
     "goldcrit":      {"name": "✨ Golden Crit", "desc": "+22% LP from critical hits per level.", "base": 4_500, "growth": 2.12, "max": 20},
-    "combo":         {"name": "🔥 Combo", "desc": "Consecutive rolls build +0.8% LP per level per combo step (max +200%).", "base": 3_500, "growth": 2.02, "max": 30},
+    "combo":         {"name": "🔥 Combo", "desc": "Consecutive rolls add a diminishing LP bonus (+0.4% per level per chain step, max +75%).", "base": 3_500, "growth": 2.02, "max": 30},
     "overclock":     {"name": "🚀 Overclock", "desc": "Auto interval ×0.87 per level (down to 0.18s). Requires Auto Roller.", "base": 14_000, "growth": 2.22, "max": 25},
     "rebirthmastery":{"name": "🌟 Rebirth Mastery", "desc": "+10% permanent rebirth luck per level.", "base": 55_000, "growth": 2.36, "max": 20},
     "jackpot":       {"name": "🎰 Jackpot", "desc": "0.15% chance per level for a ×100 jackpot roll.", "base": 90_000, "growth": 2.32, "max": 25},
@@ -768,8 +771,8 @@ def ensure_owner_password(path=None):
             os.makedirs(parent, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write("# Roll for Luck - owner password\n")
-            f.write("# Keep this file private. Press Ctrl+Shift+A in the game\n")
-            f.write("# and paste the line below when it asks for the password.\n")
+            f.write("# Keep this file private. Only this password unlocks the\n")
+            f.write("# OWNER tab, cloud manager and global reset.\n")
             f.write(password + "\n")
         try:
             os.chmod(path, 0o600)
@@ -784,7 +787,8 @@ def owner_password_matches(candidate, path=None):
     expected = read_owner_password(path)
     if not expected:
         return False
-    return hmac.compare_digest(str(candidate or "").strip(), expected)
+    return hmac.compare_digest(str(candidate or "").strip().encode("utf-8"),
+                               expected.encode("utf-8"))
 
 
 def new_public_owner():
@@ -3038,9 +3042,10 @@ class RollForLuck:
             and os.environ.get("RFL_DISABLE_UPDATE") != "1")
         self._update_gate_until = time.time() + 12.0
 
+        self._admin_unlocked = False
         self._owner_unlocked = False
-        self._owner_password = ensure_owner_password()
         self._owner_password_path = OWNER_PASSWORD_PATH
+        ensure_owner_password(self._owner_password_path)
         self._season_seen = season_index()
 
         self._scene_active = False
@@ -5040,6 +5045,8 @@ class RollForLuck:
                                  " ".join(str(exc).split())[:180]))
 
     def _cloud_open_manager(self):
+        if not self._owner_unlocked and not self._prompt_owner_password():
+            return
         if not self._cloud_available():
             messagebox.showinfo(
                 "Cloud saves",
@@ -6004,7 +6011,10 @@ class RollForLuck:
         level = self._upgrade_level("combo")
         if level <= 0 or self._combo_count <= 1:
             return 1.0
-        bonus = COMBO_PER_LEVEL * level * (self._combo_count - 1)
+        # Logarithmic growth means the first few chained rolls matter most,
+        # while very long chains still get a bounded bonus instead of a
+        # runaway multiplier that makes every later roll trivial.
+        bonus = COMBO_PER_LEVEL * level * math.log2(self._combo_count)
         return 1.0 + min(COMBO_CAP, bonus)
 
     def _roll_one(self, auto=False):
@@ -9351,8 +9361,8 @@ class RollForLuck:
         self._wipe_progress()
 
     def owner_force_reset(self):
-        """Owner-only reset: local progress, cloud saves and world board."""
-        if not self._owner_unlocked:
+        """Owner reset: local progress, cloud saves and world board."""
+        if not self._owner_unlocked and not self._prompt_owner_password():
             return
         name = self.state.get("username", "Player")
         if not messagebox.askyesno(
@@ -9390,39 +9400,83 @@ class RollForLuck:
         self._update_settings_buttons()
 
     # ------------------------------------------------------------------ admin
-    def _prompt_owner_password(self):
-        """Ask for the local owner password and unlock admin on success."""
-        path = self._owner_password_path or OWNER_PASSWORD_PATH
-        if not read_owner_password(path):
-            self._owner_password = ensure_owner_password(path)
-        if not read_owner_password(path):
-            messagebox.showerror(
-                "Owner password",
-                "The owner password file could not be created or read:\n\n"
-                f"{path}\n\nCheck that the game folder is writable.",
-                parent=self.root,
-            )
-            return False
+    def _prompt_admin_password(self):
+        """Ask for the local admin key and unlock the admin tab on success."""
         candidate = simpledialog.askstring(
-            "🔐 Owner password",
-            "Enter the owner password.\n\n"
-            f"It is stored in:\n{path}",
+            "🛠 Admin password",
+            "Enter the admin password.",
             show="*", parent=self.root,
         )
         if candidate is None:
             return False
-        if not owner_password_matches(candidate, path):
+        if not secrets.compare_digest(str(candidate).strip().encode("utf-8"),
+                                       ADMIN_PASSWORD.encode("utf-8")):
             messagebox.showerror(
                 "Wrong password",
-                "That owner password is not correct.",
+                "That admin password is not correct.",
                 parent=self.root,
             )
             return False
-        self._owner_password = read_owner_password(path)
-        self._owner_unlocked = True
+        self._admin_unlocked = True
         return True
 
+    def _prompt_owner_password(self):
+        """Ask for the local owner password and unlock the owner tab."""
+        expected = ensure_owner_password(self._owner_password_path)
+        if not expected:
+            messagebox.showerror(
+                "Owner password",
+                "The owner password file could not be created or read:\n\n"
+                f"{self._owner_password_path}",
+                parent=self._admin_win or self.root,
+            )
+            return False
+        candidate = simpledialog.askstring(
+            "🔑 Owner password",
+            "Enter the owner password from roll_for_luck_owner_password.txt.",
+            show="*", parent=self._admin_win or self.root,
+        )
+        if candidate is None:
+            return False
+        if not owner_password_matches(candidate, self._owner_password_path):
+            messagebox.showerror(
+                "Wrong owner password",
+                "That owner password is not correct.",
+                parent=self._admin_win or self.root,
+            )
+            return False
+        self._owner_unlocked = True
+        self._show_owner_tools()
+        return True
+
+    def _show_owner_tools(self):
+        """Swap the owner tab from the lock screen to the owner controls."""
+        lock = getattr(self, "_owner_lock_frame", None)
+        content = getattr(self, "_owner_content_frame", None)
+        try:
+            if lock is not None and lock.winfo_exists():
+                lock.pack_forget()
+            if content is not None and content.winfo_exists():
+                content.pack(fill="both", expand=True)
+        except tk.TclError:
+            pass
+
+    def _lock_owner_tools(self):
+        """Relock the owner tab without closing the admin panel."""
+        self._owner_unlocked = False
+        self._cloud_close_manager()
+        content = getattr(self, "_owner_content_frame", None)
+        lock = getattr(self, "_owner_lock_frame", None)
+        try:
+            if content is not None and content.winfo_exists():
+                content.pack_forget()
+            if lock is not None and lock.winfo_exists():
+                lock.pack(fill="both", expand=True)
+        except tk.TclError:
+            pass
+
     def close_admin(self):
+        self._admin_unlocked = False
         self._owner_unlocked = False
         self._cloud_close_manager()
         if self._admin_win is not None:
@@ -9431,53 +9485,91 @@ class RollForLuck:
             except tk.TclError:
                 pass
             self._admin_win = None
+        self._owner_lock_frame = None
+        self._owner_content_frame = None
+        self._admin_canvas = None
+        self._owner_canvas = None
 
     def open_admin(self, event=None):
-        if not self._owner_unlocked and not self._prompt_owner_password():
-            return
+        if not (self._admin_unlocked or self._owner_unlocked):
+            if not self._prompt_admin_password():
+                return
         if self._admin_win is not None and self._admin_win.winfo_exists():
             self._admin_win.lift()
             self._admin_win.focus_force()
             return
         win = tk.Toplevel(self.root)
         self._admin_win = win
-        win.title("🛠 Owner & Admin Panel")
+        win.title("🛠 Admin Panel")
         win.configure(bg="#120d1c")
-        win.geometry("560x700")
-        win.minsize(520, 520)
+        win.geometry("620x740")
+        win.minsize(560, 560)
         win.transient(self.root)
 
         tk.Label(win, text="🛠 ADMIN PANEL", font=("Segoe UI", 15, "bold"),
                  bg="#120d1c", fg="#ffb3f0").pack(pady=(14, 2))
         tk.Label(win,
-                 text=("Ctrl+Shift+A opens this window. Stat cheats disqualify "
-                       "this save from the leaderboard."),
+                 text=("Ctrl+Shift+A opens this window with the admin key. "
+                       "Owner tools are in the OWNER tab and need the owner password."),
                  font=("Segoe UI", 9), bg="#120d1c", fg=MUTED,
-                 wraplength=500, justify="center").pack(pady=(0, 6))
+                 wraplength=540, justify="center").pack(pady=(0, 6))
 
         self.admin_status = tk.Label(win, text="", font=("Segoe UI", 9, "bold"),
-                                     bg="#120d1c", fg=ACCENT, wraplength=510,
+                                     bg="#120d1c", fg=ACCENT, wraplength=550,
                                      justify="center")
         self.admin_status.pack(pady=(0, 8))
 
-        wrap = tk.Frame(win, bg="#120d1c")
-        wrap.pack(fill="both", expand=True, padx=14, pady=(0, 10))
-        canvas = tk.Canvas(wrap, bg="#120d1c", highlightthickness=0)
-        scrollbar = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
-        body = tk.Frame(canvas, bg="#120d1c")
-        body_id = canvas.create_window((0, 0), window=body, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-        body.bind(
-            "<Configure>",
-            lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind(
-            "<Configure>",
-            lambda e: canvas.itemconfigure(body_id, width=e.width))
-        win.bind(
-            "<MouseWheel>",
-            lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
+        style = ttk.Style(win)
+        style.configure("Admin.TNotebook", background="#120d1c", borderwidth=0)
+        style.configure("Admin.TNotebook.Tab", background="#241a36",
+                        foreground=MUTED, padding=(18, 8),
+                        font=("Segoe UI", 9, "bold"))
+        style.map("Admin.TNotebook.Tab",
+                  background=[("selected", "#3a2b52")],
+                  foreground=[("selected", "#ffb3f0")])
+        notebook = ttk.Notebook(win, style="Admin.TNotebook")
+        notebook.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        admin_tab = tk.Frame(notebook, bg="#120d1c")
+        owner_tab = tk.Frame(notebook, bg="#120d1c")
+        notebook.add(admin_tab, text=" ADMIN ")
+        notebook.add(owner_tab, text=" OWNER ")
+
+        def make_scroll(parent):
+            wrap = tk.Frame(parent, bg="#120d1c")
+            wrap.pack(fill="both", expand=True, padx=4, pady=4)
+            canvas = tk.Canvas(wrap, bg="#120d1c", highlightthickness=0)
+            scrollbar = ttk.Scrollbar(wrap, orient="vertical",
+                                      command=canvas.yview)
+            body = tk.Frame(canvas, bg="#120d1c")
+            body_id = canvas.create_window((0, 0), window=body, anchor="nw")
+            canvas.configure(yscrollcommand=scrollbar.set)
+            canvas.pack(side="left", fill="both", expand=True)
+            scrollbar.pack(side="right", fill="y")
+            body.bind(
+                "<Configure>",
+                lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind(
+                "<Configure>",
+                lambda e: canvas.itemconfigure(body_id, width=e.width))
+            return body, canvas
+
+        body, admin_canvas = make_scroll(admin_tab)
+        self._admin_canvas = admin_canvas
+
+        def on_wheel(event):
+            try:
+                current = notebook.index(notebook.select())
+            except tk.TclError:
+                return
+            canvas = (getattr(self, "_owner_canvas", None)
+                      if current == 1 else admin_canvas)
+            if canvas is not None:
+                try:
+                    canvas.yview_scroll(int(-event.delta / 120), "units")
+                except tk.TclError:
+                    pass
+
+        win.bind("<MouseWheel>", on_wheel)
 
         def btn(parent, text, cmd, width=10):
             return tk.Button(parent, text=text, font=("Segoe UI", 9, "bold"), bd=0,
@@ -9564,34 +9656,10 @@ class RollForLuck:
             side="left")
         btn(body, "REPUBLISH BEST", self.admin_republish_best, 26).pack(
             fill="x", pady=(2, 2))
-        clear_all = tk.Button(
-            body, text="☠ RESET ALL PLAYERS — EVERYWHERE",
-            font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=7,
-            bg="#5a2436", fg="#ffb3c1", cursor="hand2",
-            activebackground="#7a3048", activeforeground="#ffffff",
-            command=self.admin_reset_all_players)
-        clear_all.pack(fill="x", pady=(2, 3))
         tk.Label(
             body,
-            text=("Wipes local progress, every online cloud save and the "
-                  "world board. Names are kept. Other players reset when "
-                  "they next sync."),
-            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
-            justify="left", wraplength=480,
-        ).pack(fill="x", pady=(0, 2))
-
-        section("PRIVATE CLOUD SAVES")
-        tk.Label(
-            body, text=(self._cloud_status or "Full saves sync automatically."),
-            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
-            justify="left", wraplength=480).pack(fill="x", pady=(1, 2))
-        btn(body, "MANAGE CLOUD SAVES", self._cloud_open_manager, 26).pack(
-            fill="x", pady=(2, 2))
-        tk.Label(
-            body,
-            text=("View every player's JSON, edit or delete a save, and sync "
-                  "your own save immediately. Cloud records are private and "
-                  "never appear on the public board."),
+            text=("Global cloud saves and every-player resets are owner tools. "
+                  "Open the OWNER tab and enter the owner password."),
             font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
             justify="left", wraplength=480,
         ).pack(fill="x", pady=(0, 2))
@@ -9648,21 +9716,84 @@ class RollForLuck:
         btn(body, "MAX ALL UPGRADES", self.admin_max_all, 26).pack(
             fill="x", pady=(16, 5))
 
-        section("OWNER")
+        # Owner tools live in a separate tab. The admin key never unlocks them.
+        owner_lock = tk.Frame(owner_tab, bg="#120d1c")
+        owner_content = tk.Frame(owner_tab, bg="#120d1c")
+        self._owner_lock_frame = owner_lock
+        self._owner_content_frame = owner_content
+
+        lock_inner = tk.Frame(owner_lock, bg="#120d1c")
+        lock_inner.pack(fill="both", expand=True, padx=28, pady=28)
+        tk.Label(lock_inner, text="🔒 OWNER TOOLS LOCKED",
+                 font=("Segoe UI", 14, "bold"), bg="#120d1c",
+                 fg="#ffb3c1").pack(pady=(10, 8))
         tk.Label(
-            body,
-            text=("Password file:\n" + str(self._owner_password_path or
-                                            OWNER_PASSWORD_PATH)),
+            lock_inner,
+            text=("The OWNER tab contains the cloud save manager and every "
+                  "global reset. Enter the owner password from\n"
+                  "roll_for_luck_owner_password.txt to unlock it."),
+            font=("Segoe UI", 9), bg="#120d1c", fg=MUTED,
+            wraplength=460, justify="center").pack(pady=(0, 16))
+        tk.Button(
+            lock_inner, text="🔑 UNLOCK OWNER TOOLS",
+            font=("Segoe UI", 10, "bold"), bd=0, padx=14, pady=9,
+            bg="#7a5a12", fg="#ffe89a", cursor="hand2",
+            activebackground="#9c7718", activeforeground="#ffffff",
+            command=self._prompt_owner_password).pack()
+
+        owner_body, owner_canvas = make_scroll(owner_content)
+        self._owner_canvas = owner_canvas
+
+        def owner_section(text):
+            tk.Label(owner_body, text=text, font=("Segoe UI", 9, "bold"),
+                     bg="#120d1c", fg="#ff8fd8", anchor="w").pack(
+                fill="x", pady=(10, 2))
+
+        owner_section("OWNER TOOLS")
+        tk.Label(
+            owner_body,
+            text=("These controls affect every player. They are available only "
+                  "after the local owner password is entered."),
             font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
             justify="left", wraplength=480,
         ).pack(fill="x")
-        row = tk.Frame(body, bg="#120d1c")
-        row.pack(fill="x", pady=(4, 2))
-        btn(row, "COPY PASSWORD", self.admin_copy_password, 14).pack(
-            side="left", padx=(0, 5))
-        btn(row, "NEW PASSWORD", self.admin_new_password, 14).pack(side="left")
+
+        owner_section("PRIVATE CLOUD SAVES")
+        tk.Label(
+            owner_body,
+            text=(self._cloud_status or "Full saves sync automatically."),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480).pack(fill="x", pady=(1, 2))
+        btn(owner_body, "MANAGE CLOUD SAVES", self._cloud_open_manager, 26).pack(
+            fill="x", pady=(2, 2))
+        tk.Label(
+            owner_body,
+            text=("View every player's JSON, edit or delete a save, and sync "
+                  "your own save immediately. Cloud records are private and "
+                  "never appear on the public board."),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480,
+        ).pack(fill="x", pady=(0, 2))
+
+        owner_section("DANGER ZONE")
+        clear_all = tk.Button(
+            owner_body, text="☠ RESET ALL PLAYERS — EVERYWHERE",
+            font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=7,
+            bg="#5a2436", fg="#ffb3c1", cursor="hand2",
+            activebackground="#7a3048", activeforeground="#ffffff",
+            command=self.admin_reset_all_players)
+        clear_all.pack(fill="x", pady=(2, 3))
+        tk.Label(
+            owner_body,
+            text=("Wipes local progress, every online cloud save and the "
+                  "world board. Names are kept. Other players reset when "
+                  "they next sync."),
+            font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
+            justify="left", wraplength=480,
+        ).pack(fill="x", pady=(0, 4))
+
         force = tk.Button(
-            body, text="☠ OWNER FORCE RESET (KEEP NAME)",
+            owner_body, text="☠ FORCE RESET (KEEP NAME)",
             font=("Segoe UI", 10, "bold"), bd=0, padx=10, pady=9,
             bg="#7a1f32", fg="#ffd9e2", cursor="hand2",
             activebackground="#a12b45", activeforeground="#ffffff",
@@ -9670,14 +9801,28 @@ class RollForLuck:
         )
         force.pack(fill="x", pady=(5, 4))
         tk.Label(
-            body,
+            owner_body,
             text=("Returns LP, upgrades, rebirths, index, rolls, best and the "
                   "personal board to zero. The player name is kept."),
             font=("Segoe UI", 8), bg="#120d1c", fg=MUTED, anchor="w",
             justify="left", wraplength=480,
         ).pack(fill="x", pady=(0, 4))
 
-        btn(body, "CLOSE", self.close_admin, 26).pack(fill="x", pady=(8, 8))
+        btn(owner_body, "LOCK OWNER TOOLS", self._lock_owner_tools, 26).pack(
+            fill="x", pady=(8, 4))
+
+        footer = tk.Frame(win, bg="#120d1c")
+        footer.pack(fill="x", padx=14, pady=(0, 10))
+        tk.Button(
+            footer, text="CLOSE", font=("Segoe UI", 10, "bold"), bd=0,
+            padx=10, pady=8, bg="#3a2b52", fg=TEXT, cursor="hand2",
+            activebackground="#4d3a6e", activeforeground=TEXT,
+            command=self.close_admin).pack(fill="x")
+
+        if self._owner_unlocked:
+            owner_content.pack(fill="both", expand=True)
+        else:
+            owner_lock.pack(fill="both", expand=True)
 
         win.protocol("WM_DELETE_WINDOW", self.close_admin)
         self._admin_refresh_status()
@@ -9897,8 +10042,10 @@ class RollForLuck:
         self._admin_apply(disqualify=False)
 
     def admin_reset_all_players(self):
-        """Owner-only: reset local, cloud and world progress for every player."""
-        if not self._owner_unlocked or self._applying_global_reset:
+        """Owner reset: local, cloud and world progress for every player."""
+        if self._applying_global_reset:
+            return
+        if not self._owner_unlocked and not self._prompt_owner_password():
             return
         if not PUBLIC_BOARD_ENABLED and not self._cloud_available():
             messagebox.showinfo(
@@ -9965,65 +10112,6 @@ class RollForLuck:
         except Exception as exc:
             messagebox.showerror("Save folder", str(exc)[:300],
                                  parent=self._admin_win or self.root)
-
-    def admin_copy_password(self):
-        path = self._owner_password_path or OWNER_PASSWORD_PATH
-        password = read_owner_password(path)
-        if not password:
-            messagebox.showerror(
-                "Owner password",
-                "No password file could be read:\n\n" + str(path),
-                parent=self._admin_win or self.root)
-            return
-        try:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(password)
-            self.root.update_idletasks()
-        except tk.TclError:
-            pass
-        messagebox.showinfo(
-            "Owner password",
-            "The owner password was copied to the clipboard.\n\n"
-            f"File:\n{path}",
-            parent=self._admin_win or self.root)
-
-    def admin_new_password(self):
-        if not self._owner_unlocked:
-            return
-        path = self._owner_password_path or OWNER_PASSWORD_PATH
-        if not messagebox.askyesno(
-                "New owner password",
-                "Replace the owner password with a new strong password?\n\n"
-                "The old password will stop working immediately.",
-                parent=self._admin_win or self.root):
-            return
-        password = generate_owner_password()
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("# Roll for Luck - owner password\n")
-                f.write("# Keep this file private. Press Ctrl+Shift+A in the game\n")
-                f.write("# and paste the line below when it asks for the password.\n")
-                f.write(password + "\n")
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
-        except OSError as exc:
-            messagebox.showerror("Owner password", str(exc)[:300],
-                                 parent=self._admin_win or self.root)
-            return
-        self._owner_password = password
-        try:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(password)
-            self.root.update_idletasks()
-        except tk.TclError:
-            pass
-        messagebox.showinfo(
-            "Owner password changed",
-            "A new strong password was saved and copied to the clipboard.\n\n"
-            f"File:\n{path}",
-            parent=self._admin_win or self.root)
 
     def admin_unlock(self):
         self.state["upgrades"]["fastroll"] = 1
