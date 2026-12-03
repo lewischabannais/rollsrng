@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.2.3** — a single-file dice clicker game for Windows, built with
+Version **0.2.4** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -25,15 +25,21 @@ player's full JSON save, edit or delete one, and reset every player at once.
   scientific notation and never clamp.
 - Multi Roll shows every die side by side and keeps every result in the
   newest-first recent feed.
+- A living start screen: the idle die bobs and tilts, background stars twinkle,
+  and the occasional shooting star crosses the sky.
+- Dimensional dice with drop shadows, beveled side faces, glossy sheen, and
+  squash-and-stretch landings; every die is drawn with a rounded, physical body.
 - Animated result text that flies in one letter at a time with alternating
-  springy arcs, shaking that scales with rarity, star reveals, critical rolls,
-  particles, and an optional Fast mode. Eight star silhouettes (classic,
-  sparkle, sunburst, flower, gear, crystal, ringed, comet) can be picked by hand
-  or left on AUTO.
-- Cinematic critical hits: a tsunami crashes over the dice, then a golden die
-  descends through a pillar of light. Cinematic ×100 jackpots: a volcano erupts,
-  a meteor slams the die into the ground, and the cracked shell rises as a
-  rainbow die.
+  springy arcs, a landing flash, shaking that scales with rarity, star reveals,
+  critical rolls, particles, and an optional Fast mode. Eight star silhouettes
+  (classic, sparkle, sunburst, flower, gear, crystal, ringed, comet) can be
+  picked by hand or left on AUTO.
+- Cinematic critical hits: lightning and rain over a storm sea, a layered
+  curling tsunami that smashes the dice, then a golden die descends through a
+  pillar of light with god rays and a water-level shockwave. Cinematic ×100
+  jackpots: a rumbling volcano erupts with lava bombs, a meteor slams the die
+  into the ground with debris and a hit-stop, and the cracked shell rises as a
+  rainbow die in a spinning prism of light.
 - 821 generated gradient palettes with three color modes:
   - **RANDOM** picks a fresh palette for every roll.
   - **TIER** keeps each rarity's signature colors.

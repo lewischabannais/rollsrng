@@ -49,7 +49,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.2.3"
+GAME_VERSION = "0.2.4"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -3002,6 +3002,7 @@ class RollForLuck:
         self._shake_interval = 60
         self._shake_phase = 0.0
         self._fly_tier = 0
+        self._fly_landed = set()
         self._name_shake_amp = 4
         self._name_shake_delay = 25
         self._result_tier = 0
@@ -3018,6 +3019,9 @@ class RollForLuck:
         self._bg_job = None
         self._bg_stars = []
         self._bg_key = (0, 0, "")
+        self._idle_job = None
+        self._idle_start = 0.0
+        self._idle_face = 3
         self._combo_count = 0
         self._last_combo_time = 0.0
         self._combo_peak = 0
@@ -6043,15 +6047,20 @@ class RollForLuck:
                 palette = ("#2b3563", "#33427a", "#2b3563")
             else:
                 palette = ("#5aa9ff", "#c17bff", "#ff8fd8", "#7dffd0")
-            for i in range(9):
-                amp = 3.0 + 14.0 * abs(math.sin(
-                    phase * (1.05 + i * 0.13) + i * 0.85))
-                x = 3 + i * 8
-                c.create_rectangle(x, 20 - amp, x + 5, 20,
-                                   fill=palette[i % len(palette)],
-                                   outline="")
-            self._viz_phase = (phase + 0.20) % math.tau
-            self._viz_job = self.root.after(110, self._viz_step)
+            loud = 0.55 + 0.45 * min(1.0, max(0.0, volume / 70.0))
+            for i in range(12):
+                wave = abs(math.sin(phase * (1.05 + i * 0.13) + i * 0.85))
+                amp = 2.0 + 15.0 * wave * (loud if volume > 0 else 0.35)
+                x = 2 + i * 6.2
+                col = palette[i % len(palette)]
+                c.create_rectangle(x, 20 - amp, x + 4.4, 20,
+                                   fill=col, outline="")
+                peak = max(1.0, amp - 3.0)
+                c.create_rectangle(x, 20 - peak - 2, x + 4.4, 20 - peak,
+                                   fill="#ffffff", outline="",
+                                   stipple="gray50")
+            self._viz_phase = (phase + 0.26) % math.tau
+            self._viz_job = self.root.after(70, self._viz_step)
         except tk.TclError:
             self._viz_job = None
 
@@ -6315,6 +6324,81 @@ class RollForLuck:
         y0 = height * 0.16
         c.create_line(x0, y0, x0 + width * 0.13, y0 + height * 0.055,
                       fill="#a8b8ff", width=2, tags="bg")
+
+    # --------------------------------------------------------- ambient layer
+    def _start_ambient(self):
+        """Twinkling foreground stars and the occasional shooting star."""
+        if not self._bg_stars:
+            rng = random.Random(4242)
+            for _ in range(26):
+                self._bg_stars.append({
+                    "x": rng.uniform(0.02, 0.98),
+                    "y": rng.uniform(0.03, 0.97),
+                    "size": rng.uniform(0.9, 2.6),
+                    "phase": rng.uniform(0.0, math.tau),
+                    "speed": rng.uniform(0.6, 2.2),
+                    "color": rng.choice(("#7d8fc4", "#a8b8ff", "#c8d4ff",
+                                         "#ffd9f2", "#b9fff2")),
+                    "star": rng.random() < 0.28,
+                })
+        if self._bg_job is None:
+            self._ambient_step()
+
+    def _ambient_step(self):
+        try:
+            if self._scene_active or self._chosen_tab != "roll":
+                self._bg_job = self.root.after(140, self._ambient_step)
+                return
+            c = self.canvas
+            c.delete("bgfx")
+            width = max(50, c.winfo_width())
+            height = max(50, c.winfo_height())
+            if width < 50 or height < 50:
+                self._bg_job = self.root.after(140, self._ambient_step)
+                return
+            now = time.perf_counter()
+            for s in self._bg_stars:
+                tw = 0.5 + 0.5 * math.sin(now * s["speed"] + s["phase"])
+                radius = s["size"] * (0.45 + 0.95 * tw)
+                x = s["x"] * width
+                y = s["y"] * height
+                color = lerp_color(s["color"], "#ffffff", 0.45 * tw)
+                c.create_oval(x - radius, y - radius, x + radius, y + radius,
+                              fill=color, outline="", tags="bgfx")
+                if s["star"] and tw > 0.82:
+                    glint = radius * 2.6
+                    pts = star_points(x, y, glint, glint * 0.30,
+                                      s["phase"] + now * 0.4, points=4)
+                    c.create_polygon(*[v for pt in pts for v in pt],
+                                     fill="#ffffff", outline="", tags="bgfx")
+            # A shooting star crosses the top of the sky about every 9s.
+            cycle = now % 9.0
+            if cycle < 0.85 and self._has_result is False:
+                p = cycle / 0.85
+                sx = width * (0.08 + 0.78 * p)
+                sy = height * (0.10 + 0.30 * p)
+                tail = 90 + 40 * (1.0 - p)
+                c.create_line(sx - tail, sy - tail * 0.42, sx, sy,
+                              fill="#dfe8ff", width=2,
+                              stipple="gray50", tags="bgfx")
+                c.create_oval(sx - 2.2, sy - 2.2, sx + 2.2, sy + 2.2,
+                              fill="#ffffff", outline="", tags="bgfx")
+            c.tag_raise("bgfx", "bg")
+            self._bg_job = self.root.after(110, self._ambient_step)
+        except tk.TclError:
+            self._bg_job = None
+
+    def _stop_ambient(self):
+        if self._bg_job is not None:
+            try:
+                self.root.after_cancel(self._bg_job)
+            except Exception:
+                pass
+            self._bg_job = None
+        try:
+            self.canvas.delete("bgfx")
+        except tk.TclError:
+            pass
 
     def _refresh_combo_ui(self):
         if not hasattr(self, "combo_label"):
@@ -6602,6 +6686,12 @@ class RollForLuck:
                 f = i / max(1, count - 1) if count > 1 else 0.0
                 lbl.configure(fg=gradient_color(self._result_palette, f))
 
+    def _restore_letter_colors(self):
+        try:
+            self._apply_result_colors(self._anim_phase)
+        except tk.TclError:
+            pass
+
     def _animate_colors(self):
         try:
             if not self._result_rainbow:
@@ -6623,12 +6713,16 @@ class RollForLuck:
     # ---------------------------------------------------------- dice cutscene
     def _draw_die(self, cx, cy, size, angle_deg, face, tag="scene", accent=None,
                   shadow=True, fill="#f1f4ff", pip="#1b2340", outline=None,
-                  width=2):
+                  width=2, squash=1.0, depth=True, sheen=True):
         h = size / 2.0
         ang = math.radians(angle_deg)
         ca, sa = math.cos(ang), math.sin(ang)
+        sx = max(0.35, min(2.6, float(squash)))
+        sy = 1.0 / sx
 
         def rot(px, py):
+            px *= sx
+            py *= sy
             return (cx + px * ca - py * sa, cy + px * sa + py * ca)
 
         k = max(3.0, h * 0.22)
@@ -6636,15 +6730,31 @@ class RollForLuck:
                  (h - k, h), (-h + k, h), (-h, h - k), (-h, -h + k)]
         corners = [rot(x, y) for x, y in local]
 
-        shadow_pts = [(x + 10, y + 14) for x, y in corners]
         if shadow:
+            off = max(3.0, size * 0.09)
+            shadow_pts = [(x + off, y + off * 1.25) for x, y in corners]
             self.canvas.create_polygon(
-                *[c for pt in shadow_pts for c in pt], fill="#070a12",
+                *[c for pt in shadow_pts for c in pt], fill="#05070e",
                 outline="", tags=tag)
+        if depth:
+            off = max(2.0, size * 0.045)
+            side = lerp_color(fill, "#05070d", 0.34)
+            side_pts = [(x + off, y + off * 1.15) for x, y in corners]
+            self.canvas.create_polygon(
+                *[c for pt in side_pts for c in pt], fill=side,
+                outline=lerp_color(outline or accent or "#97a3c8",
+                                   "#05070d", 0.35),
+                width=1, tags=tag)
         self.canvas.create_polygon(
             *[c for pt in corners for c in pt],
             fill=fill, outline=outline or accent or "#97a3c8",
             width=width, tags=tag)
+        if sheen:
+            glare = [rot(-h * 0.66, -h * 0.62), rot(h * 0.10, -h * 0.74),
+                     rot(h * 0.02, -h * 0.52), rot(-h * 0.58, -h * 0.40)]
+            self.canvas.create_polygon(
+                *[c for pt in glare for c in pt], fill="#ffffff",
+                outline="", stipple="gray25", tags=tag)
 
         grid = h * 0.52
         pips = {
@@ -6662,17 +6772,61 @@ class RollForLuck:
                                     fill=pip, outline="", tags=tag)
 
     def _draw_idle_scene(self):
+        was_idle = self._idle_job is not None
+        self._stop_idle()
         self.canvas.delete("scene")
         self._draw_background()
         width = self.canvas.winfo_width()
         height = self.canvas.winfo_height()
         if width < 50 or height < 50:
             width, height = 760, 300
-        self._draw_die(width / 2, height / 2 - 6, 120, -8, random.randint(1, 6))
-        self.canvas.create_text(width / 2, height - 26, text="Press ROLL to test your luck",
-                                fill=MUTED, font=("Segoe UI", 10), tags="scene")
+        if not was_idle:
+            # Keep the same face and bob phase while the window is resized;
+            # only a genuinely fresh start gets a new die.
+            self._idle_face = random.randint(1, 6)
+            self._idle_start = time.perf_counter()
+        self._idle_step()
+        self._start_ambient()
+
+    def _idle_step(self):
+        """A gentle bobbing die keeps the start screen alive."""
+        try:
+            if self._scene_active or self._has_result:
+                self._idle_job = None
+                return
+            c = self.canvas
+            c.delete("idle")
+            width = max(50, c.winfo_width())
+            height = max(50, c.winfo_height())
+            if width < 50 or height < 50:
+                width, height = 760, 300
+            t = time.perf_counter() - self._idle_start
+            bob = math.sin(t * 1.55) * 5.0
+            tilt = -8.0 + math.sin(t * 1.05) * 3.2
+            self._draw_die(width / 2, height / 2 - 6 + bob, 120, tilt,
+                           self._idle_face, tag="idle",
+                           squash=1.0 + 0.012 * math.sin(t * 1.55))
+            c.create_text(width / 2, height - 26,
+                          text="Press ROLL to test your luck",
+                          fill=MUTED, font=("Segoe UI", 10), tags="idle")
+            self._idle_job = self.root.after(33, self._idle_step)
+        except tk.TclError:
+            self._idle_job = None
+
+    def _stop_idle(self):
+        if self._idle_job is not None:
+            try:
+                self.root.after_cancel(self._idle_job)
+            except Exception:
+                pass
+            self._idle_job = None
+        try:
+            self.canvas.delete("idle")
+        except tk.TclError:
+            pass
 
     def _start_scene(self, result, results=None):
+        self._stop_idle()
         self._stop_particles()
         self._stop_color_anim()
         self._hide_star()
@@ -6743,12 +6897,35 @@ class RollForLuck:
         }
         self._scene_step()
 
+    def _scene_freeze(self, seconds):
+        """Briefly hold the whole cinematic for impact weight."""
+        data = self._scene_data
+        if data is None or data.get("freeze") is not None:
+            return
+        now = time.perf_counter()
+        data["freeze"] = {
+            "until": now + seconds,
+            "at": now - data["start"] - data.get("time_shift", 0.0),
+            "duration": seconds,
+        }
+
     def _scene_step(self):
         data = self._scene_data
         if data is None:
             return
         try:
-            elapsed = time.perf_counter() - data["start"]
+            now = time.perf_counter()
+            shift = data.get("time_shift", 0.0)
+            freeze = data.get("freeze")
+            if freeze is not None:
+                if now < freeze["until"]:
+                    elapsed = freeze["at"]
+                else:
+                    data["time_shift"] = shift + freeze["duration"]
+                    data["freeze"] = None
+                    elapsed = now - data["start"] - data["time_shift"]
+            else:
+                elapsed = now - data["start"] - shift
             t = elapsed / data["duration"]
             if t >= 1.0:
                 self._finish_scene()
@@ -6759,7 +6936,7 @@ class RollForLuck:
             # without hammering Tk's canvas 60 times a second. The cinematic
             # scenes are heavier still, so they get a steady ~42fps.
             if data.get("special"):
-                delay = 24
+                delay = 22
             elif len(results) > 1:
                 delay = 30
             else:
@@ -6796,22 +6973,54 @@ class RollForLuck:
             x = 90 + (cx - 90) * ease_out_cubic(p)
             bounce = abs(math.sin(p * math.pi * 2.4)) * (70 * (1 - p * 0.35))
             y = cy + 40 - bounce
+            # Motion streaks behind the tumbling die.
+            streak_fade = 1.0 - p
+            for i in range(6):
+                sy = y - 34 + i * 13
+                ln = (26 + 18 * (i % 3)) * (0.35 + streak_fade)
+                self.canvas.create_line(
+                    x - 42 - ln, sy, x - 42, sy,
+                    fill=accent or "#97a3c8", width=2,
+                    stipple="gray50", tags="scene")
+            squash = 1.0 + 0.10 * math.sin(p * math.pi * 7.0)
             self._draw_die(x, y, 110, p * 540, random.randint(1, 6),
-                           accent=accent)
+                           accent=accent, squash=squash)
             self.canvas.create_text(width / 2, height - 24, text="ROLLING…",
                                     fill=MUTED, font=("Segoe UI", 10, "bold"), tags="scene")
         elif t < zoom_end:
             p = (t - tumble_end) / (zoom_end - tumble_end)
             e = ease_in_cubic(p)
-            self._draw_die(cx, cy, 110 + 290 * e, (1 - e) * 180,
-                           random.randint(1, 6), accent=accent)
+            size = 110 + 290 * e
+            # Radial speed lines rush outward as the die grows.
+            for i in range(12):
+                ang = i * math.tau / 12 + t * 2.4
+                inner = size * 0.58
+                outer = inner + (30 + 120 * e) * (0.6 + (i % 3) * 0.2)
+                self.canvas.create_line(
+                    cx + math.cos(ang) * inner, cy + math.sin(ang) * inner,
+                    cx + math.cos(ang) * outer, cy + math.sin(ang) * outer,
+                    fill="#ffffff", width=2 if i % 2 else 1,
+                    stipple="gray50", tags="scene")
+            self._draw_die(cx, cy, size, (1 - e) * 180,
+                           random.randint(1, 6), accent=accent, shadow=False)
         else:
             p = (t - zoom_end) / (1 - zoom_end)
-            if p < 0.5:
+            if p < 0.28:
+                # A colored shockwave announces the reveal before the whiteout.
+                rr = 60 + 320 * ease_out_cubic(p / 0.28)
+                self.canvas.create_oval(
+                    cx - rr, cy - rr * 0.72, cx + rr, cy + rr * 0.72,
+                    outline=accent or "#ffffff", width=3,
+                    stipple="gray50", tags="scene")
+            if p < 0.42:
                 self.canvas.create_rectangle(0, 0, width, height, fill="white",
                                              outline="", tags="scene")
+            elif p < 0.62:
+                self.canvas.create_rectangle(0, 0, width, height, fill="white",
+                                             outline="", stipple="gray50",
+                                             tags="scene")
             else:
-                stipple = "gray50" if p < 0.8 else "gray25"
+                stipple = "gray50" if p < 0.82 else "gray25"
                 self.canvas.create_rectangle(0, 0, width, height, fill="white",
                                              outline="", stipple=stipple, tags="scene")
 
@@ -6900,8 +7109,11 @@ class RollForLuck:
 
             land = t - (start + entry)
             bounce = 0.0
+            squash = 1.0
             if 0.0 <= land < 0.14:
-                bounce = math.sin(land / 0.14 * math.pi) * size * 0.10
+                phase = land / 0.14 * math.pi
+                bounce = math.sin(phase) * size * 0.10
+                squash = 1.0 + 0.10 * math.cos(phase)
             y = ty - bounce
             if i == best_index and t >= 0.64:
                 pulse = 1.0 + 0.035 * math.sin(t * 34 + i)
@@ -6910,9 +7122,21 @@ class RollForLuck:
                     tx - rr, y - rr, tx + rr, y + rr,
                     outline=accent, width=2, dash=(4, 4),
                     tags=("scene", "scene_die"))
+                for s in range(6):
+                    ang = t * 2.6 + s * math.tau / 6
+                    sx = tx + math.cos(ang) * rr * 1.05
+                    sy = y + math.sin(ang) * rr * 0.72
+                    g = max(1.4, size * 0.035)
+                    pts = star_points(sx, sy, g * 2.0, g * 0.55,
+                                      ang, points=4)
+                    self.canvas.create_polygon(
+                        *[v for pt in pts for v in pt],
+                        fill="#ffffff", outline="",
+                        tags=("scene", "scene_die"))
             self._draw_die(tx, y, size, 0, data["faces"][i],
                            tag=("scene", "scene_die"), accent=accent,
-                           shadow=count <= 12)
+                           shadow=count <= 12, squash=squash,
+                           depth=count <= 20, sheen=count <= 10)
 
             item = label_items.get(i)
             if item is None:
@@ -6965,38 +7189,81 @@ class RollForLuck:
     def _render_crit_scene(self, t, width, height, data):
         cx = width / 2.0
         ground = height * 0.73
-        shake_x, shake_y = self._cinematic_shake(t, 0.30, 0.58, 12.0)
+        shake_x, shake_y = self._cinematic_shake(t, 0.30, 0.58, 13.0)
         flags = data.setdefault("fx_flags", set())
-        self._paint_sky(width, height, "#030a1a", "#0d3b58")
+        self._paint_sky(width, height, "#02050f", "#0d3b58", bands=32)
 
-        # Storm moon and distant rain haze.
+        # Storm moon with a soft halo and drifting cloud wisps.
         moon_x, moon_y = width * 0.80, height * 0.16
-        for r, stipple in ((58, "gray12"), (42, "gray25"), (26, "gray50")):
+        for r, col, stipple in ((86, "#0d2b3f", "gray12"),
+                                (66, "#16506e", "gray25"),
+                                (50, "#8fd8ff", "gray50"),
+                                (34, "#d6f4ff", "gray50")):
             self.canvas.create_oval(
                 moon_x - r, moon_y - r, moon_x + r, moon_y + r,
-                fill="#8fd8ff", outline="", stipple=stipple, tags="scene")
-        for i in range(18):
-            rx = (i * 97 + int(t * 210)) % max(1, width)
-            self.canvas.create_line(
-                rx, height * 0.05 + (i * 37) % int(height * 0.36),
-                rx - 5, height * 0.12 + (i * 37) % int(height * 0.36),
-                fill="#2d6280", width=1, tags="scene")
+                fill=col, outline="", stipple=stipple, tags="scene")
+        for i in range(3):
+            cw = width * (0.30 + 0.05 * i)
+            cxp = ((width * (0.18 + 0.26 * i) + t * width * 0.045
+                    * (1 if i % 2 else -1)) % (width + cw)) - cw * 0.5
+            cy = height * (0.09 + 0.055 * i)
+            self.canvas.create_oval(
+                cxp - cw * 0.5, cy - 12, cxp + cw * 0.5, cy + 12,
+                fill="#081a2c", outline="", stipple="gray25", tags="scene")
 
-        # Ocean base and a rolling horizon.
+        # Lightning forks at two scripted beats.
+        bolts = data.setdefault("bolts", [
+            {"x": 0.17, "seed": 0.0, "at": 0.09},
+            {"x": 0.70, "seed": 1.7, "at": 0.22},
+        ])
+        for bolt in bolts:
+            if abs(t - bolt["at"]) > 0.035:
+                continue
+            pts = []
+            bx = bolt["x"] * width
+            for i in range(8):
+                yy = height * (0.02 + i * 0.052)
+                xx = bx + math.sin(i * 2.4 + bolt["seed"] + t * 70) * width * 0.022
+                pts.extend((xx, yy))
+            self.canvas.create_line(*pts, fill="#7fd8ff", width=6,
+                                    stipple="gray50", tags="scene")
+            self.canvas.create_line(*pts, fill="#ffffff", width=2,
+                                    tags="scene")
+
+        # Slanted rain, wrapping across the sky.
+        for i in range(44):
+            rx = (i * 61 + t * 300) % (width + 60) - 30
+            ry = (i * 89 + t * 610) % max(1, height * 0.58)
+            col = ("#1d4b66", "#2d6280", "#3a7d9e")[i % 3]
+            self.canvas.create_line(rx, ry, rx - 7, ry + 20,
+                                    fill=col, width=1, tags="scene")
+
+        # Layered ocean with a rolling horizon.
         self.canvas.create_rectangle(
-            0, ground - 16, width, height, fill="#061a33", outline="",
+            0, ground - 18, width, height, fill="#04101f", outline="",
             tags="scene")
-        horizon = []
-        for i in range(33):
-            hx = width * i / 32.0
-            hy = ground - 16 + math.sin(i * 0.7 + t * 9.0) * 4
-            horizon.append((hx, hy))
-        self.canvas.create_line(
-            *[v for pt in horizon for v in pt], fill="#1a5a7a", width=2,
-            tags="scene")
+        ocean_h = height - ground + 18
+        for band in range(3):
+            y0 = ground - 18 + ocean_h * band / 3.0
+            col = ("#0a2a44", "#071d33", "#04101f")[band]
+            self.canvas.create_rectangle(
+                0, y0, width, y0 + ocean_h / 3.0 + 1,
+                fill=col, outline="", stipple="gray12", tags="scene")
+        for phase, col, wd in ((0.0, "#1a5a7a", 2), (1.9, "#123f5a", 1)):
+            horizon = []
+            for i in range(41):
+                hx = width * i / 40.0
+                hy = ground - 16 + math.sin(i * 0.55 + t * 8.0 + phase) * 4
+                horizon.append((hx, hy))
+            self.canvas.create_line(
+                *[v for pt in horizon for v in pt], fill=col, width=wd,
+                smooth=True, tags="scene")
 
-        # Hero die waits on the shore before the wave arrives.
-        die_y = ground - 62 + math.sin(t * 7.0) * 4
+        # The hero die waits on a dark rock.
+        self.canvas.create_oval(
+            cx - 68, ground - 24, cx + 68, ground + 18,
+            fill="#03101c", outline="#123a52", width=1, tags="scene")
+        die_y = ground - 66 + math.sin(t * 7.0) * 4
         submerged = 0.30 <= t <= 0.50 and (
             width * (0.10 + 0.90 * ease_in_cubic(clamp01((t - 0.30) / 0.20)))
             > cx - 20)
@@ -7004,93 +7271,160 @@ class RollForLuck:
             self._draw_die(cx, die_y, 104, -6 + math.sin(t * 6) * 5,
                            data["faces"][0], accent="#7fd8ff")
 
-        # Build / crash wave. The body sweeps left to right across the die.
-        if t < 0.56:
+        # Build / crash wave, with a dark underlay for depth and a curling lip.
+        if t < 0.58:
             if t < 0.30:
                 build = clamp01(t / 0.30)
-                front = width * (0.06 + 0.16 * ease_in_out_cubic(build))
-                wave_h = height * (0.10 + 0.22 * build)
+                front = width * (0.06 + 0.17 * ease_in_out_cubic(build))
+                wave_h = height * (0.10 + 0.24 * build)
             else:
                 crash = clamp01((t - 0.30) / 0.24)
-                front = width * (0.22 + 0.95 * ease_in_cubic(crash))
-                wave_h = height * (0.32 + 0.10 * math.sin(math.pi * crash))
+                front = width * (0.23 + 0.96 * ease_in_cubic(crash))
+                wave_h = height * (0.34 + 0.10 * math.sin(math.pi * crash))
             top = ground - wave_h
-            pts = [(0, height), (0, top)]
-            for i in range(25):
-                p = i / 24.0
-                wx = front * p
-                wy = (top - math.sin(p * math.pi) * wave_h * 0.22
-                      + math.sin(p * math.pi * 3.0 + t * 22.0)
-                      * height * 0.018)
-                pts.append((wx + shake_x, wy + shake_y))
-            pts.append((front + shake_x, height))
+
+            def crest_point(p):
+                return (front * p,
+                        top - math.sin(p * math.pi) * wave_h * 0.22
+                        + math.sin(p * math.pi * 3.0 + t * 22.0)
+                        * height * 0.018)
+
+            body = [(0, height), (0, top)]
+            for i in range(29):
+                body.append(crest_point(i / 28.0))
+            body.append((front, height))
+            shadow_body = [(x - 7 + shake_x, y - 9 + shake_y) for x, y in body]
             self.canvas.create_polygon(
-                *[v for pt in pts for v in pt], fill="#0c4f7a",
+                *[v for pt in shadow_body for v in pt], fill="#06293f",
                 outline="", tags="scene")
-            # White crest and foam beads.
-            crest = []
-            for i in range(25):
-                p = i / 24.0
-                crest.append((front * p + shake_x,
-                              top - math.sin(p * math.pi) * wave_h * 0.22
-                              + math.sin(p * math.pi * 3.0 + t * 22.0)
-                              * height * 0.018 + shake_y))
+            self.canvas.create_polygon(
+                *[v + o for pt in body for v, o in zip(pt, (shake_x, shake_y))],
+                fill="#0c4f7a", outline="", tags="scene")
+            # Inner foam streaks inside the wall of water.
+            for k in range(7):
+                p = (k / 7.0 + t * 0.22) % 1.0
+                fx, fy = crest_point(p)
+                self.canvas.create_line(
+                    fx, fy + 16, fx + 20, fy + 16 + (k % 3) * 7,
+                    fill="#1d6a92", width=2, tags="scene")
+            # White crest.
+            crest = [crest_point(i / 28.0) for i in range(29)]
+            crest = [(x + shake_x, y + shake_y) for x, y in crest]
             if len(crest) > 1:
                 self.canvas.create_line(
                     *[v for pt in crest for v in pt], fill="#d9f8ff",
-                    width=5, smooth=True, tags="scene")
+                    width=6, smooth=True, tags="scene")
                 self.canvas.create_line(
                     *[v for pt in crest for v in pt], fill="#ffffff",
                     width=2, smooth=True, tags="scene")
-            for i in range(26):
-                p = (i / 26.0 + t * 0.45) % 1.0
-                fx = front * p + shake_x
-                fy = (top - math.sin(p * math.pi) * wave_h * 0.22
-                      + math.sin(p * math.pi * 3.0 + t * 22.0)
-                      * height * 0.018 + shake_y)
+            # Curling lip at the leading edge.
+            if front > width * 0.20:
+                self.canvas.create_arc(
+                    front - 96 + shake_x, top - 34 + shake_y,
+                    front + 16 + shake_x, top + 74 + shake_y,
+                    start=188, extent=150, style="arc",
+                    outline="#d9f8ff", width=4, tags="scene")
+                self.canvas.create_arc(
+                    front - 84 + shake_x, top - 24 + shake_y,
+                    front + 4 + shake_x, top + 60 + shake_y,
+                    start=192, extent=140, style="arc",
+                    outline="#ffffff", width=2, tags="scene")
+            # Foam beads along the crest.
+            for i in range(30):
+                p = (i / 30.0 + t * 0.45) % 1.0
+                fx, fy = crest_point(p)
                 r = 2.0 + (i % 4)
                 self.canvas.create_oval(
-                    fx - r, fy - r, fx + r, fy + r,
+                    fx - r + shake_x, fy - r + shake_y,
+                    fx + r + shake_x, fy + r + shake_y,
                     fill="#bff3ff", outline="", tags="scene")
 
         if t >= 0.30 and "wave" not in flags:
             flags.add("wave")
             self._play_sfx("big")
 
-        # The wave tosses the die away.
+        # The wave smashes the die: a fan of splash droplets.
+        if 0.31 <= t <= 0.46:
+            sp = clamp01((t - 0.31) / 0.15)
+            for i in range(16):
+                ang = -math.pi * 0.92 + i * math.pi * 0.84 / 15
+                dist = (18 + 105 * sp) * (0.55 + ((i * 7) % 5) / 7.0)
+                dx = cx + math.cos(ang) * dist
+                dy = (ground - 48 + math.sin(ang) * dist * 0.85
+                      + 55 * sp * sp)
+                r = max(1.2, 5.5 * (1.0 - sp))
+                self.canvas.create_oval(
+                    dx - r, dy - r, dx + r, dy + r,
+                    fill="#bff3ff", outline="", tags="scene")
+            if "splash" not in flags:
+                flags.add("splash")
+                self.canvas.create_oval(
+                    cx - 40, ground - 82, cx + 40, ground - 14,
+                    fill="#ffffff", outline="", stipple="gray50",
+                    tags="scene")
+
+        # The wave tosses the die away with a water trail.
         if 0.50 <= t < 0.64:
             p = clamp01((t - 0.50) / 0.14)
             tx = cx + width * 0.30 * ease_in_cubic(p)
-            ty = ground - 80 - height * 0.18 * math.sin(p * math.pi)
-            self._draw_die(tx, ty, 92, p * 700, data["faces"][0],
+            ty = ground - 84 - height * 0.19 * math.sin(p * math.pi)
+            for k in range(3):
+                gx = cx + width * 0.30 * ease_in_cubic(max(0.0, p - 0.05 * k))
+                gy = ground - 84 - height * 0.19 * math.sin(
+                    max(0.0, p - 0.05 * k) * math.pi)
+                self.canvas.create_oval(
+                    gx - 24 + k * 6, gy - 24 + k * 6,
+                    gx + 24 - k * 6, gy + 24 - k * 6,
+                    outline="#7fd8ff", width=2, stipple="gray50",
+                    tags="scene")
+            self._draw_die(tx, ty, 92, p * 760, data["faces"][0],
                            accent="#7fd8ff")
 
         # Golden die descends through a pillar of light.
         if t >= 0.60:
             gp = clamp01((t - 0.60) / 0.24)
-            target_y = ground - 74
-            gy = -80 + (target_y + 80) * ease_in_cubic(gp)
-            beam_w = 44 + 32 * gp
+            target_y = ground - 78
+            gy = -90 + (target_y + 90) * ease_in_cubic(gp)
+            beam_w = 46 + 34 * gp
             beam = [(cx - beam_w, 0), (cx + beam_w, 0),
                     (cx + beam_w * 0.34, gy), (cx - beam_w * 0.34, gy)]
             self.canvas.create_polygon(
                 *[v for pt in beam for v in pt], fill="#ffd35e",
-                outline="", stipple="gray25", tags="scene")
+                outline="", stipple="gray12", tags="scene")
             self.canvas.create_polygon(
                 *[v for pt in beam for v in pt], fill="#fff4c2",
-                outline="", stipple="gray12", tags="scene")
-            for k in range(1, 7):
-                ty = gy - k * 24
-                if ty > 0:
-                    r = max(2, 12 - k * 1.5)
-                    self.canvas.create_oval(
-                        cx - r, ty - r, cx + r, ty + r,
-                        fill="#ffe89a", outline="", tags="scene")
+                outline="", stipple="gray25", tags="scene")
+            # Shimmering bands slide down the beam.
+            for k in range(5):
+                by = ((t * 1.6 + k / 5.0) % 1.0) * max(1, gy)
+                self.canvas.create_line(
+                    cx - beam_w * 0.30, by, cx + beam_w * 0.30, by,
+                    fill="#fff6c7", width=2, stipple="gray50", tags="scene")
+            # Rotating god rays around the landing point.
+            if gp > 0.25:
+                ray_alpha = clamp01((gp - 0.25) / 0.35)
+                for i in range(12):
+                    ang = t * 0.65 + i * math.tau / 12
+                    reach = (92 + 44 * math.sin(t * 2.6 + i)) * ray_alpha
+                    spread = 0.035
+                    p1 = (cx + math.cos(ang - spread) * 24,
+                          target_y + math.sin(ang - spread) * 24)
+                    p2 = (cx + math.cos(ang + spread) * 24,
+                          target_y + math.sin(ang + spread) * 24)
+                    tip = (cx + math.cos(ang) * reach,
+                           target_y + math.sin(ang) * reach)
+                    self.canvas.create_polygon(
+                        tip[0], tip[1], p1[0], p1[1], p2[0], p2[1],
+                        fill="#ffd35e", outline="", stipple="gray25",
+                        tags="scene")
             self._draw_die(
                 cx, gy, 58 + 46 * gp, (1.0 - gp) * 620,
                 data["faces"][0], accent="#fff2ad", fill="#ffd35e",
                 pip="#6b3b00", outline="#fff6c7", width=3)
             if gp >= 1.0:
+                if "goldland" not in flags:
+                    flags.add("goldland")
+                    self._scene_freeze(0.07)
                 pulse = 1.0 + 0.05 * math.sin(t * 42.0)
                 for ring in range(3):
                     rr = (58 + 30 * ring) * pulse
@@ -7098,11 +7432,23 @@ class RollForLuck:
                         cx - rr, target_y - rr, cx + rr, target_y + rr,
                         outline=("#ffe89a", "#ffb52e", "#a86a00")[ring],
                         width=3 - ring, tags="scene")
-                for s in data["sparks"]:
+                # Landing shockwave rolling across the water.
+                lp = clamp01((t - 0.84) / 0.22)
+                if lp < 1.0:
+                    for ring in range(3):
+                        rr = (40 + 165 * ease_out_cubic(lp)) * (1 + ring * 0.32)
+                        self.canvas.create_oval(
+                            cx - rr, target_y - rr * 0.42,
+                            cx + rr, target_y + rr * 0.42,
+                            outline=("#fff6c7", "#ffd35e", "#c98a10")[ring],
+                            width=max(1, 4 - ring), stipple="gray50",
+                            tags="scene")
+                # Rising golden motes.
+                for s in data.get("sparks", []):
                     p = (t * 1.9 + s["phase"]) % 1.0
                     rad = (18 + 130 * p) * s["speed"]
                     sx = cx + math.cos(s["ang"]) * rad
-                    sy = target_y + math.sin(s["ang"]) * rad * 0.7
+                    sy = target_y + math.sin(s["ang"]) * rad * 0.7 - p * 26
                     r = max(1.0, s["size"] * (1.0 - p))
                     self.canvas.create_oval(
                         sx - r, sy - r, sx + r, sy + r,
@@ -7112,16 +7458,21 @@ class RollForLuck:
             flags.add("gold")
             self._play_sfx("star")
 
-        if t < 0.58:
-            alpha = clamp01((t - 0.22) / 0.12)
-            if alpha > 0:
+        # Headline with a soft fade-in and a pulsing golden title.
+        if t < 0.56:
+            p = clamp01((t - 0.14) / 0.14)
+            if p > 0:
                 self._glow_text(
-                    width / 2, height * 0.13, "TSUNAMI!",
-                    "#d9f8ff", ("Segoe UI", 20, "bold"), "#06314a")
+                    width / 2, height * 0.12, "TSUNAMI!",
+                    lerp_color("#06314a", "#d9f8ff", p),
+                    ("Segoe UI", 20, "bold"), "#06314a")
         else:
+            p = clamp01((t - 0.56) / 0.10)
+            size = 20 + int(round(2.0 * abs(math.sin(t * 22.0))))
             self._glow_text(
-                width / 2, height * 0.13, "GOLDEN CRIT!",
-                "#ffe89a", ("Segoe UI", 20, "bold"), "#6b3b00")
+                width / 2, height * 0.12, "GOLDEN CRIT!",
+                lerp_color("#6b3b00", "#ffe89a", p),
+                ("Segoe UI", size, "bold"), "#6b3b00")
 
         if t >= 0.95:
             stipple = "gray50" if t < 0.98 else "gray25"
@@ -7132,34 +7483,40 @@ class RollForLuck:
     def _render_jackpot_scene(self, t, width, height, data):
         cx = width * 0.61
         ground = height * 0.77
-        shake_x, shake_y = self._cinematic_shake(t, 0.62, 0.80, 18.0)
+        shake_x, shake_y = self._cinematic_shake(t, 0.62, 0.84, 20.0)
+        rumble_x, rumble_y = self._cinematic_shake(t, 0.05, 0.24, 3.0)
         flags = data.setdefault("fx_flags", set())
-        self._paint_sky(width, height, "#14040e", "#501a12")
+        self._paint_sky(width, height, "#0b0209", "#4a130d", bands=32)
 
-        # Ash stars and a smoky haze.
-        for i, s in enumerate(data["sparks"][:22]):
-            sx = (s["phase"] * width + t * 11.0) % max(1, width)
-            sy = height * 0.05 + (i * 29) % int(height * 0.40)
+        # Ash stars and slow smoke bands.
+        for i, s in enumerate(data.get("sparks", [])[:22]):
+            sx = (s["phase"] * width + t * 13.0) % max(1, width)
+            sy = height * 0.04 + (i * 29) % int(height * 0.40)
             r = 1.0 + (i % 3)
             self.canvas.create_oval(
                 sx - r, sy - r, sx + r, sy + r,
                 fill="#6d3b46", outline="", tags="scene")
-        for i in range(8):
-            hx = (i * 131 + int(t * 24)) % max(1, width)
-            hy = height * 0.10 + (i * 47) % int(height * 0.32)
-            r = 40 + (i * 13) % 50
+        for i in range(5):
+            bw = width * (0.42 + 0.06 * i)
+            bx = ((width * (0.05 + 0.20 * i) + t * width * 0.035
+                   * (1 if i % 2 else -1)) % (width + bw)) - bw * 0.5
+            by = height * (0.10 + 0.07 * i)
             self.canvas.create_oval(
-                hx - r, hy - r, hx + r, hy + r,
+                bx - bw * 0.5, by - 18, bx + bw * 0.5, by + 18,
                 fill="#2a0d16", outline="", stipple="gray12", tags="scene")
 
-        # Volcano silhouette, crater glow and lava veins.
-        vx = width * 0.27
-        peak = height * 0.31
+        # Volcano silhouette with a hot rim and lava veins.
+        vx = width * 0.27 + rumble_x
+        peak = height * 0.31 + rumble_y
+        cone = [(vx - width * 0.27, ground),
+                (vx - width * 0.11, peak + 52),
+                (vx - 34, peak), (vx + 34, peak),
+                (vx + width * 0.21, ground)]
         self.canvas.create_polygon(
-            vx - width * 0.26, ground,
-            vx - width * 0.11, peak + 52,
-            vx - 34, peak, vx + 34, peak,
-            vx + width * 0.20, ground,
+            *[v for pt in cone for v in pt],
+            fill="#5a1a12", outline="", stipple="gray25", tags="scene")
+        self.canvas.create_polygon(
+            *[v for pt in cone for v in pt],
             fill="#1c0a12", outline="#3d1820", width=2, tags="scene")
         self.canvas.create_polygon(
             vx - width * 0.10, ground,
@@ -7181,10 +7538,24 @@ class RollForLuck:
                     (lx + math.sin(t * 4 + i) * 16, ground - 20)]
             self.canvas.create_line(
                 *[v for pt in lava for v in pt], fill="#ff7a30",
-                width=3 - (i % 2), smooth=True, tags="scene")
+                width=6, stipple="gray50", smooth=True, tags="scene")
+            self.canvas.create_line(
+                *[v for pt in lava for v in pt], fill="#ffd166",
+                width=2, smooth=True, tags="scene")
+
+        # Smoke plume rising from the crater.
+        for i in range(10):
+            sp = (t * 0.35 + i / 10.0) % 1.0
+            sx = vx + math.sin(sp * 5 + i) * 26 * sp
+            sy = crater_y - sp * height * 0.34
+            r = 16 + 34 * sp
+            self.canvas.create_oval(
+                sx - r, sy - r * 0.7, sx + r, sy + r * 0.7,
+                fill="#2a1018", outline="",
+                stipple="gray12" if sp > 0.4 else "gray25", tags="scene")
 
         # Embers rise from the crater.
-        for e in data["embers"]:
+        for e in data.get("embers", []):
             p = (t * e["speed"] + e["phase"]) % 1.0
             ex = vx + e["x"] * 72 * (0.4 + p) + math.sin(t * 3 + e["phase"] * 9) * 12
             ey = crater_y - p * height * 0.46
@@ -7194,153 +7565,305 @@ class RollForLuck:
                 ex - r, ey - r, ex + r, ey + r,
                 fill=color, outline="", tags="scene")
 
+        # Foreshadowing cracks creep out from under the hero die.
+        if t < 0.64:
+            gp = clamp01((t - 0.08) / 0.30)
+            if gp > 0:
+                for i in range(5):
+                    ang = math.pi * (0.15 + 0.17 * i)
+                    length = 20 + 46 * gp
+                    x1 = cx + math.cos(ang) * 12
+                    y1 = ground - 8
+                    x2 = cx + math.cos(ang) * length
+                    y2 = ground - 8 + math.sin(ang) * length * 0.30
+                    self.canvas.create_line(
+                        x1, y1, x2, y2,
+                        fill=lerp_color("#2a0a0a", "#ff6a2a", gp),
+                        width=2, tags="scene")
+
         # Ground and crater shadow.
         self.canvas.create_rectangle(
             0, ground, width, height, fill="#180a0d", outline="", tags="scene")
         self.canvas.create_oval(
-            cx - 120, ground - 22, cx + 120, ground + 44,
+            cx - 132, ground - 24, cx + 132, ground + 48,
             fill="#0d0508", outline="", tags="scene")
 
-        # Eruption shock.
-        if 0.24 <= t < 0.50:
+        # Eruption: fire column, shock rings and lava bombs.
+        if 0.24 <= t < 0.52:
             ep = clamp01((t - 0.24) / 0.18)
-            for i in range(9):
-                ang = -math.pi * 0.15 - i * math.pi * 0.075
-                dist = (40 + 190 * ease_out_cubic(ep)) * (0.6 + (i % 3) * 0.2)
-                bx = vx + math.cos(ang) * dist
-                by = crater_y + math.sin(ang) * dist
-                r = max(2.0, 10 * (1.0 - ep))
+            col_h = height * (0.10 + 0.30 * ease_out_cubic(ep))
+            col_w = 26 + 44 * ease_out_cubic(ep)
+            for wd, col, stipple in ((1.6, "#7a1f0c", "gray25"),
+                                     (1.0, "#ff6a2a", "gray25"),
+                                     (0.45, "#ffe89a", "")):
+                pts = [(vx - col_w * wd, crater_y),
+                       (vx - col_w * wd * 0.55, crater_y - col_h * 0.55),
+                       (vx - col_w * wd * 0.22, crater_y - col_h),
+                       (vx + col_w * wd * 0.22, crater_y - col_h),
+                       (vx + col_w * wd * 0.55, crater_y - col_h * 0.55),
+                       (vx + col_w * wd, crater_y)]
+                self.canvas.create_polygon(
+                    *[v for pt in pts for v in pt], fill=col,
+                    outline="", stipple=stipple, tags="scene")
+            for ring in range(3):
+                rr = (30 + 210 * ease_out_cubic(ep)) * (1 + ring * 0.30)
                 self.canvas.create_oval(
-                    bx - r, by - r, bx + r, by + r,
-                    fill="#ffb347", outline="", tags="scene")
-            self.canvas.create_oval(
-                vx - 46, crater_y - 46, vx + 46, crater_y + 46,
-                fill="#ffdf8a", outline="", stipple="gray25", tags="scene")
+                    vx - rr, crater_y - rr * 0.62,
+                    vx + rr, crater_y + rr * 0.62,
+                    outline=("#ffe89a", "#ff7a30", "#8c1b06")[ring],
+                    width=max(1, 4 - ring), stipple="gray50", tags="scene")
+            if ep < 0.55:
+                self.canvas.create_rectangle(
+                    0, 0, width, height, fill="#fff3c4", outline="",
+                    stipple="gray50" if ep < 0.25 else "gray25", tags="scene")
+            # Lava bombs on ballistic arcs.
+            for i in range(12):
+                ang = -math.pi * 0.80 + i * math.pi * 0.60 / 11
+                speed = 150 + (i * 37) % 150
+                bp = (t - 0.24) * 1.6
+                bx = vx + math.cos(ang) * speed * bp * 0.9
+                by = (crater_y + math.sin(ang) * speed * bp
+                      + 210 * bp * bp)
+                if by < ground + 30:
+                    r = max(1.5, 6.0 - bp * 3.0)
+                    self.canvas.create_line(
+                        bx - math.cos(ang) * 14, by - math.sin(ang) * 14,
+                        bx, by, fill="#ff7a30", width=3,
+                        stipple="gray50", tags="scene")
+                    self.canvas.create_oval(
+                        bx - r, by - r, bx + r, by + r,
+                        fill="#ffd166", outline="", tags="scene")
 
         if t >= 0.24 and "erupt" not in flags:
             flags.add("erupt")
             self._play_sfx("big")
 
-        # The hero die.
+        # The hero die and its warning ring.
         die_x = cx
-        die_y = ground - 58 + math.sin(t * 6.0) * 3
+        die_y = ground - 60 + math.sin(t * 6.0) * 3
         if t < 0.66:
+            if t >= 0.30:
+                wp = 0.5 + 0.5 * math.sin(t * 24.0)
+                wr = 78 + 8 * wp
+                self.canvas.create_oval(
+                    die_x - wr, ground - 26, die_x + wr, ground + 12,
+                    outline=lerp_color("#5a1a12", "#ff5a3c", wp), width=2,
+                    dash=(5, 5), tags="scene")
             self._draw_die(die_x, die_y, 108, 4, data["faces"][0],
                            accent="#ffb347")
-        elif t < 0.86:
-            # Cracked, heat-scarred die driven into the ground.
-            self._draw_die(die_x, ground - 34, 108, 0, data["faces"][0],
-                           accent="#ff5a3c", fill="#f0e6dc", pip="#3a1414")
-            cp = clamp01((t - 0.66) / 0.16)
-            for crack in data["cracks"]:
-                length = 54 * crack["length"] * (0.4 + 0.6 * cp)
-                x1 = die_x + math.cos(crack["ang"]) * 10
-                y1 = ground - 34 + math.sin(crack["ang"]) * 10
-                mx = die_x + math.cos(crack["ang"] + crack["bend"]) * length * 0.6
-                my = ground - 34 + math.sin(crack["ang"] + crack["bend"]) * length * 0.6
-                x2 = die_x + math.cos(crack["ang"]) * length
-                y2 = ground - 34 + math.sin(crack["ang"]) * length
-                color = hsv_hex((crack["ang"] / math.tau + t * 0.7) % 1.0)
-                self.canvas.create_line(
-                    x1, y1, mx, my, x2, y2, fill=color, width=3,
-                    smooth=True, tags="scene")
 
-        # Meteor entry and trail.
+        # Meteor entry, halo and trail.
         if 0.40 <= t < 0.68:
             mp = clamp01((t - 0.40) / 0.24)
             ex = width + 110 + (cx - (width + 110)) * ease_in_cubic(mp)
-            ey = -110 + (ground - 48 + 110) * ease_in_cubic(mp)
-            for k in range(1, 10):
-                pp = clamp01(mp - k * 0.045)
+            ey = -110 + (ground - 52 + 110) * ease_in_cubic(mp)
+            for k in range(1, 15):
+                pp = clamp01(mp - k * 0.032)
                 tx = width + 110 + (cx - (width + 110)) * ease_in_cubic(pp)
-                ty = -110 + (ground - 48 + 110) * ease_in_cubic(pp)
-                r = max(2.0, 22 - k * 2.1)
+                ty = -110 + (ground - 52 + 110) * ease_in_cubic(pp)
+                r = max(1.6, 24 - k * 1.7)
                 self.canvas.create_oval(
                     tx - r, ty - r, tx + r, ty + r,
-                    fill=lerp_color("#fff1a8", "#8c1b06", k / 10.0),
+                    fill=lerp_color("#fff1a8", "#6d1204", k / 15.0),
                     outline="", tags="scene")
-            self.canvas.create_oval(
-                ex - 38, ey - 38, ex + 38, ey + 38,
-                fill="#ff8a2a", outline="", stipple="gray25", tags="scene")
+            for i in range(8):
+                sp = (mp * 6 + i / 8.0) % 1.0
+                tx = width + 110 + (cx - (width + 110)) * ease_in_cubic(sp)
+                ty = -110 + (ground - 52 + 110) * ease_in_cubic(sp)
+                off = 14 + (i % 3) * 9
+                self.canvas.create_oval(
+                    tx + math.sin(i * 2.1 + t * 20) * off - 2,
+                    ty + math.cos(i * 1.7 + t * 18) * off - 2,
+                    tx + math.sin(i * 2.1 + t * 20) * off + 2,
+                    ty + math.cos(i * 1.7 + t * 18) * off + 2,
+                    fill="#ffd166", outline="", tags="scene")
+            for r, stipple in ((58, "gray12"), (40, "gray25"), (26, "gray50")):
+                self.canvas.create_oval(
+                    ex - r, ey - r, ex + r, ey + r,
+                    fill="#ff8a2a", outline="", stipple=stipple, tags="scene")
             self.canvas.create_oval(
                 ex - 24, ey - 24, ex + 24, ey + 24,
                 fill="#ffd166", outline="#fff6cf", width=2, tags="scene")
+            self.canvas.create_oval(
+                ex - 12, ey - 12, ex + 12, ey + 12,
+                fill="#ffffff", outline="", tags="scene")
             if mp > 0.1 and "meteor" not in flags:
                 flags.add("meteor")
                 self._play_sfx("star")
 
-        # Impact flash, shockwave and molten cracks.
+        # Impact flash, shockwave, debris and molten cracks.
         if t >= 0.64:
-            ip = clamp01((t - 0.64) / 0.16)
-            if ip < 0.45:
+            if "impact" not in flags:
+                flags.add("impact")
+                self._scene_freeze(0.08)
+                self._play_sfx("crit")
+            ip = clamp01((t - 0.64) / 0.18)
+            if ip < 0.40:
                 self.canvas.create_rectangle(
                     0, 0, width, height, fill="#fff3c4", outline="",
-                    stipple="gray50" if ip < 0.2 else "gray25", tags="scene")
+                    stipple="gray50" if ip < 0.16 else "gray25", tags="scene")
             for ring in range(3):
-                rr = (30 + 240 * ease_out_cubic(ip)) * (1.0 + ring * 0.28)
+                rr = (30 + 260 * ease_out_cubic(ip)) * (1.0 + ring * 0.28)
                 self.canvas.create_oval(
                     cx - rr, ground - 24 - rr * 0.42,
                     cx + rr, ground - 24 + rr * 0.42,
                     outline=("#ffe89a", "#ff7a30", "#8c1b06")[ring],
-                    width=3 - ring, tags="scene")
+                    width=max(1, 4 - ring), stipple="gray50", tags="scene")
+            # Dust cloud.
+            for i in range(9):
+                ang = -math.pi * 0.85 + i * math.pi * 0.70 / 8
+                dist = (24 + 130 * ease_out_cubic(ip)) * (0.6 + (i % 3) * 0.18)
+                dx = cx + math.cos(ang) * dist
+                dy = ground - 12 + math.sin(ang) * dist * 0.35
+                r = max(3.0, (14 + (i % 4) * 5) * (1.0 - ip * 0.4))
+                self.canvas.create_oval(
+                    dx - r, dy - r * 0.7, dx + r, dy + r * 0.7,
+                    fill="#3a1a16", outline="", stipple="gray25",
+                    tags="scene")
+            # Rock debris with gravity.
+            for i in range(14):
+                ang = -math.pi * 0.92 + i * math.pi * 0.84 / 13
+                speed = 120 + (i * 53) % 160
+                bp = max(0.0, t - 0.64) * 1.4
+                bx = cx + math.cos(ang) * speed * bp
+                by = (ground - 28 + math.sin(ang) * speed * bp
+                      + 300 * bp * bp)
+                if by < ground + 36:
+                    r = max(2.0, 7.0 - bp * 2.4)
+                    spin = ang + bp * 5
+                    pts = star_points(bx, by, r * 1.6, r * 0.55,
+                                      spin, points=3)
+                    self.canvas.create_polygon(
+                        *[v for pt in pts for v in pt],
+                        fill=("#5a2a1a", "#ff7a30", "#2a0d0d")[i % 3],
+                        outline="", tags="scene")
             cp = clamp01((t - 0.66) / 0.20)
-            for crack in data["cracks"]:
-                length = 150 * crack["length"] * ease_out_cubic(cp)
+            for crack in data.get("cracks", []):
+                length = 165 * crack["length"] * ease_out_cubic(cp)
                 x1 = cx + math.cos(crack["ang"]) * 24
                 y1 = ground - 18 + math.sin(crack["ang"]) * 10
                 x2 = cx + math.cos(crack["ang"]) * length
                 y2 = ground - 18 + math.sin(crack["ang"]) * length * 0.35
                 self.canvas.create_line(
+                    x1, y1, x2, y2, fill="#7a1f0c", width=7,
+                    stipple="gray50", tags="scene")
+                self.canvas.create_line(
                     x1, y1, x2, y2, fill=hsv_hex(
                         (crack["ang"] / math.tau + t * 0.9) % 1.0),
-                    width=4, tags="scene")
+                    width=3, tags="scene")
+
+        # Cracked, heat-scarred die driven into the ground.
+        if 0.66 <= t < 0.88:
+            self._draw_die(die_x, ground - 32, 108, 0, data["faces"][0],
+                           accent="#ff5a3c", fill="#f0e6dc", pip="#3a1414")
+            cp = clamp01((t - 0.66) / 0.16)
+            for crack in data.get("cracks", []):
+                length = 54 * crack["length"] * (0.4 + 0.6 * cp)
+                x1 = die_x + math.cos(crack["ang"]) * 10
+                y1 = ground - 32 + math.sin(crack["ang"]) * 10
+                mx = die_x + math.cos(crack["ang"] + crack["bend"]) * length * 0.6
+                my = ground - 32 + math.sin(crack["ang"] + crack["bend"]) * length * 0.6
+                x2 = die_x + math.cos(crack["ang"]) * length
+                y2 = ground - 32 + math.sin(crack["ang"]) * length
+                color = hsv_hex((crack["ang"] / math.tau + t * 0.7) % 1.0)
+                self.canvas.create_line(
+                    x1, y1, mx, my, x2, y2, fill=color, width=4,
+                    smooth=True, tags="scene")
+                self.canvas.create_line(
+                    x1, y1, mx, my, x2, y2, fill="#ffffff", width=1,
+                    smooth=True, tags="scene")
+            for i in range(3):
+                sx = die_x - 30 + i * 30
+                sy = ground - 60 - ((t * 70 + i * 40) % 50)
+                self.canvas.create_line(
+                    sx, sy, sx + math.sin(t * 4 + i) * 10, sy - 26,
+                    fill="#8a6a6a", width=2, stipple="gray50",
+                    smooth=True, tags="scene")
 
         # Rainbow die rises out of the cracked shell.
         if t >= 0.84:
             rp = clamp01((t - 0.84) / 0.16)
-            ry = ground - 34 - 62 * ease_out_back(rp, 1.2)
+            ry = ground - 32 - 66 * ease_out_back(rp, 1.2)
             hue = (t * 1.4) % 1.0
-            for i in range(7):
-                ang = -math.pi * 0.9 + i * math.pi * 0.30
-                reach = 70 + 60 * rp
+            # Rainbow light column.
+            beam_w = 34 + 30 * rp
+            beam = [(cx - beam_w, ground), (cx - beam_w * 0.5, 0),
+                    (cx + beam_w * 0.5, 0), (cx + beam_w, ground)]
+            self.canvas.create_polygon(
+                *[v for pt in beam for v in pt], fill="#ffffff",
+                outline="", stipple="gray12", tags="scene")
+            # Rotating rays.
+            for i in range(14):
+                ang = -math.pi * 0.9 + i * math.pi * 1.8 / 13 + t * 0.35
+                reach = 90 + 70 * rp
                 bx = cx + math.cos(ang) * reach
-                by = ry + math.sin(ang) * reach * 0.7
+                by = ry + math.sin(ang) * reach * 0.8
                 self.canvas.create_line(
-                    cx, ry, bx, by, fill=hsv_hex((hue + i / 8.0) % 1.0),
-                    width=4, tags="scene")
-            self._draw_die(
-                cx, ry, 116, 0, data["faces"][0], accent="#ffffff",
-                fill=hsv_hex(hue, 0.72, 1.0), pip="#ffffff",
-                outline="#ffffff", width=3)
+                    cx, ry, bx, by, fill=hsv_hex((hue + i / 14.0) % 1.0),
+                    width=5, stipple="gray50", tags="scene")
+                self.canvas.create_line(
+                    cx, ry, bx, by, fill=hsv_hex((hue + i / 14.0) % 1.0),
+                    width=2, tags="scene")
+            # Double halo.
             for ring in range(3):
-                rr = 76 + ring * 20 + 4 * math.sin(t * 28 + ring)
+                rr = 78 + ring * 22 + 4 * math.sin(t * 28 + ring)
                 self.canvas.create_oval(
                     cx - rr, ry - rr, cx + rr, ry + rr,
                     outline=hsv_hex((hue + ring / 3.0) % 1.0),
-                    width=3, tags="scene")
-            for s in data["sparks"]:
+                    width=3 - ring, stipple="gray50" if ring == 2 else "",
+                    tags="scene")
+            self._draw_die(
+                cx, ry, 118, 0, data["faces"][0], accent="#ffffff",
+                fill=hsv_hex(hue, 0.72, 1.0), pip="#ffffff",
+                outline="#ffffff", width=3)
+            # Sparkle fountain and orbiting glints.
+            for s in data.get("sparks", []):
                 p = (t * 2.1 + s["phase"]) % 1.0
                 rad = (24 + 150 * p) * s["speed"]
                 sx = cx + math.cos(s["ang"]) * rad
-                sy = ry + math.sin(s["ang"]) * rad * 0.8
+                sy = ry + math.sin(s["ang"]) * rad * 0.8 - p * 18
                 r = max(1.0, s["size"] * (1.0 - p))
                 self.canvas.create_oval(
                     sx - r, sy - r, sx + r, sy + r,
                     fill=hsv_hex((s["phase"] + t) % 1.0), outline="",
                     tags="scene")
+            for i in range(7):
+                ang = -t * 2.0 + i * math.tau / 7
+                gx = cx + math.cos(ang) * 96
+                gy = ry + math.sin(ang) * 70
+                g = 3.0 + 1.5 * math.sin(t * 9 + i)
+                pts = star_points(gx, gy, g * 2.0, g * 0.6, ang, points=4)
+                self.canvas.create_polygon(
+                    *[v for pt in pts for v in pt],
+                    fill="#ffffff", outline="", tags="scene")
 
-        if t < 0.48:
+        # Headline text with soft fades.
+        if t < 0.24:
+            p = clamp01((t - 0.02) / 0.12)
+            if p > 0:
+                self._glow_text(
+                    width / 2, height * 0.12, "THE VOLCANO STIRS",
+                    lerp_color("#3d1118", "#ffb347", p),
+                    ("Segoe UI", 18, "bold"), "#3d1118")
+        elif t < 0.50:
+            p = clamp01((t - 0.24) / 0.08)
             self._glow_text(
-                width / 2, height * 0.12, "VOLCANO ERUPTS",
-                "#ffb347", ("Segoe UI", 19, "bold"), "#3d1118")
+                width / 2, height * 0.12, "ERUPTION!",
+                lerp_color("#3d1118", "#ffb347", p),
+                ("Segoe UI", 20, "bold"), "#3d1118")
         elif t < 0.72:
+            p = clamp01((t - 0.50) / 0.08)
             self._glow_text(
                 width / 2, height * 0.12, "METEOR INCOMING",
-                "#ffd166", ("Segoe UI", 19, "bold"), "#3d1118")
+                lerp_color("#3d1118", "#ffd166", p),
+                ("Segoe UI", 20, "bold"), "#3d1118")
         else:
+            p = clamp01((t - 0.72) / 0.08)
+            size = 23 + int(round(2.0 * abs(math.sin(t * 24.0))))
             self._glow_text(
                 width / 2, height * 0.12, "×100 JACKPOT!",
-                "#ffffff", ("Segoe UI", 23, "bold"), "#7a1f32")
+                lerp_color("#7a1f32", "#ffffff", p),
+                ("Segoe UI", size, "bold"), "#7a1f32")
 
         if t >= 0.95:
             stipple = "gray50" if t < 0.98 else "gray25"
@@ -7360,6 +7883,7 @@ class RollForLuck:
             self.roll_btn.configure(state="normal", text="🎲  ROLL")
 
     def _reveal(self, result):
+        self._stop_idle()
         self._scene_active = False
         self._scene_job = None
         self._has_result = True
@@ -7486,6 +8010,16 @@ class RollForLuck:
                 self._star_boom_fired = True
                 self._play_sfx("star")
             self._draw_intro_star(self._star_scale, boom)
+            if t >= 2.04:
+                # Wash the screen white to hide the swap to the compact star.
+                fp = clamp01((t - 2.04) / 0.12)
+                stipple = ("gray50" if fp < 0.45 else
+                           "gray25" if fp < 0.80 else "gray12")
+                fw = max(200, self.fx_canvas.winfo_width())
+                fh = max(120, self.fx_canvas.winfo_height())
+                self.fx_canvas.create_rectangle(
+                    0, 0, fw, fh, fill="#ffffff", outline="",
+                    stipple=stipple)
             if t >= 2.16:
                 self._star_intro_job = None
                 self._after_star_intro()
@@ -7527,6 +8061,7 @@ class RollForLuck:
         if result is None:
             result = self._last_result
         self._fly_tier = result["tier"] if result is not None else 0
+        self._fly_landed = set()
         # Put every letter at its starting offset before the overlay appears,
         # so there is no one-frame flash at the final position.
         for i, (lbl, bx, by) in enumerate(self._result_text_base):
@@ -7559,6 +8094,11 @@ class RollForLuck:
                 drift = (i % 5) - 2
                 xoff = int(round(drift * 7 * (1.0 - ease)))
                 lbl.place(x=bx + xoff, y=by + yoff)
+                if p >= 1.0 and i not in self._fly_landed:
+                    self._fly_landed.add(i)
+                    if not self._result_rainbow:
+                        lbl.configure(fg="#ffffff")
+                        self.root.after(70, self._restore_letter_colors)
             if done:
                 for lbl, bx, by in base:
                     lbl.place(x=bx, y=by)
@@ -7631,8 +8171,8 @@ class RollForLuck:
         try:
             pulse = 1.0 + 0.025 * math.sin(self._star_angle * 2.0)
             self._draw_star(pulse)
-            self._star_angle = (self._star_angle + 0.10) % math.tau
-            self._star_job = self.root.after(45, self._star_step)
+            self._star_angle = (self._star_angle + 0.075) % math.tau
+            self._star_job = self.root.after(33, self._star_step)
         except tk.TclError:
             return
 
@@ -7652,6 +8192,15 @@ class RollForLuck:
 
         def shape(outer, inner, rotation):
             return star_shape_points(style, cx, cy, outer, inner, rotation)
+
+        # Soft breathing halo behind the whole silhouette.
+        halo = 1.0 + 0.035 * math.sin(self._star_angle * 1.6)
+        c.create_oval(cx - 80 * scale * halo, cy - 80 * scale * halo,
+                      cx + 80 * scale * halo, cy + 80 * scale * halo,
+                      fill=palette[0], outline="", stipple="gray12")
+        c.create_oval(cx - 66 * scale * halo, cy - 66 * scale * halo,
+                      cx + 66 * scale * halo, cy + 66 * scale * halo,
+                      fill=color, outline="", stipple="gray25")
 
         # comet tail behind the whole silhouette
         if style == "comet":
@@ -7768,7 +8317,8 @@ class RollForLuck:
             rr = (70 + 5 * math.sin(self._star_angle * 2.4 + i)) * scale
             gx = cx + math.cos(ang) * rr
             gy = cy + math.sin(ang) * rr
-            g = (3.2 if i % 2 == 0 else 2.2) * scale
+            twinkle = 0.75 + 0.45 * abs(math.sin(self._star_angle * 3.1 + i))
+            g = (3.2 if i % 2 == 0 else 2.2) * scale * twinkle
             gpts = star_points(gx, gy, g, g * 0.28, ang, points=4)
             c.create_polygon(*[v for pt in gpts for v in pt],
                              fill="#ffffff", outline="")
@@ -7839,6 +8389,24 @@ class RollForLuck:
 
         def shape(outer, inner, rotation):
             return star_shape_points(style, cx, cy, outer, inner, rotation)
+
+        # Dim the stage while the star shrinks, then let the light flood back.
+        if scale < 1.30:
+            dim = ("gray50" if scale < 0.55 else
+                   "gray25" if scale < 1.05 else "gray12")
+            c.create_rectangle(0, 0, width, height, fill="#000000",
+                               outline="", stipple=dim)
+        if 0.24 < scale < 1.30:
+            # Radial speed lines chase the growing star.
+            for i in range(16):
+                ang = i * math.tau / 16 + self._star_angle * 0.6
+                r0 = base * scale * 1.20
+                r1 = r0 + base * (0.20 + 0.18 * (i % 3))
+                c.create_line(cx + math.cos(ang) * r0,
+                              cy + math.sin(ang) * r0,
+                              cx + math.cos(ang) * r1,
+                              cy + math.sin(ang) * r1,
+                              fill=color, width=2, stipple="gray50")
 
         # soft outer halo
         glow = shape(base * 1.42 * scale, base * 0.62 * scale,

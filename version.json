@@ -1,5 +1,5 @@
 {
-  "version": "0.2.3",
+  "version": "0.2.4",
   "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
-  "notes": "Polish patch for the animation update: forced admin values stay exact unless Force Crit or Force Jackpot is armed, and result text now starts off-screen so the letter fly-in never flashes at its final position."
+  "notes": "Animation polish pass: living idle screen and twinkling sky, dimensional dice with squash and sheen, rebuilt tsunami and volcano cinematics with hit-stop impacts, smoother star reveals, landing flashes, and a livelier music visualizer."
 }
