@@ -3375,10 +3375,14 @@ class RollForLuck:
 
     def _on_canvas_resize(self, event):
         self._draw_background()
-        if self._result_char_specs or self._result_name_item is not None:
-            self._layout_result()
-        if not self._scene_active and not self._has_result:
+        has_result_items = (self._result_char_specs
+                            or self._result_name_item is not None)
+        # Do not start the idle die over a result that is still flying in.
+        if (not self._scene_active and not self._has_result
+                and not has_result_items):
             self._draw_idle_scene()
+        if has_result_items:
+            self._layout_result()
 
     # --------------------------------------------------------- upgrades page
     def _build_upgrades_page(self, page):
