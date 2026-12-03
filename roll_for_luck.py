@@ -49,7 +49,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.2.4"
+GAME_VERSION = "0.2.5"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -1480,6 +1480,76 @@ def heart_points(cx, cy, size, rotation=0.0):
         pts.append((cx + (x * ca - y * sa) * size / 16.0,
                     cy + (x * sa + y * ca) * size / 16.0))
     return pts
+
+
+class _CanvasTransform:
+    """Forward canvas drawing through a scale/offset and shared tags.
+
+    The star art is authored around an 85,85 centre in a 170px box. This
+    adapter lets the same vector art render directly on the scene canvas at
+    any centre, without giving it an opaque backing widget.
+    """
+
+    def __init__(self, canvas, offset_x, offset_y, scale=1.0, tags=()):
+        self.canvas = canvas
+        self.offset_x = float(offset_x)
+        self.offset_y = float(offset_y)
+        self.scale = float(scale)
+        self.tags = tuple(tags)
+
+    def _point(self, x, y):
+        return (self.offset_x + float(x) * self.scale,
+                self.offset_y + float(y) * self.scale)
+
+    def _coords(self, values):
+        flat = []
+        for value in values:
+            if isinstance(value, (list, tuple)):
+                flat.extend(value)
+            else:
+                flat.append(value)
+        out = []
+        for index in range(0, len(flat) - 1, 2):
+            out.extend(self._point(flat[index], flat[index + 1]))
+        return out
+
+    def _tags(self, kwargs):
+        existing = kwargs.pop("tags", ())
+        if isinstance(existing, str):
+            existing = (existing,)
+        return tuple(existing) + self.tags
+
+    def create_oval(self, x0, y0, x1, y1, **kwargs):
+        kwargs["tags"] = self._tags(kwargs)
+        return self.canvas.create_oval(
+            *self._coords((x0, y0, x1, y1)), **kwargs)
+
+    def create_rectangle(self, x0, y0, x1, y1, **kwargs):
+        kwargs["tags"] = self._tags(kwargs)
+        return self.canvas.create_rectangle(
+            *self._coords((x0, y0, x1, y1)), **kwargs)
+
+    def create_polygon(self, *args, **kwargs):
+        kwargs["tags"] = self._tags(kwargs)
+        return self.canvas.create_polygon(*self._coords(args), **kwargs)
+
+    def create_line(self, *args, **kwargs):
+        kwargs["tags"] = self._tags(kwargs)
+        return self.canvas.create_line(*self._coords(args), **kwargs)
+
+    def create_text(self, x, y, **kwargs):
+        kwargs["tags"] = self._tags(kwargs)
+        px, py = self._point(x, y)
+        return self.canvas.create_text(px, py, **kwargs)
+
+    def delete(self, *tags):
+        if tags == ("all",):
+            tags = self.tags
+        self.canvas.delete(*tags)
+
+    def scale(self, *args, **kwargs):
+        # The transform already applies the 170 -> 220 scale.
+        return None
 
 
 # --- audio -------------------------------------------------------------------
@@ -2994,8 +3064,16 @@ class RollForLuck:
             self._dirty = True
         self._has_result = False
         self._chosen_tab = "roll"
+        self._result_visible = False
         self._result_labels = []
         self._result_text_base = []
+        self._result_char_specs = []
+        self._result_name_item = None
+        self._result_tier_item = None
+        self._result_name_center = (0.0, 0.0)
+        self._result_tier_center = (0.0, 0.0)
+        self._result_star_visible = False
+        self._result_star_center = (110.0, 110.0)
         self._result_text_width = 420
         self._result_text_height = 58
         self._shake_amp = 0.0
@@ -3221,27 +3299,9 @@ class RollForLuck:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self._on_canvas_resize)
 
-        self.result_overlay = tk.Frame(self.scene_frame, bg=BG)
-        self.star_canvas = tk.Canvas(self.result_overlay, width=220, height=220,
-                                     bg=BG, highlightthickness=0)
-        self.result_chars_frame = tk.Frame(self.result_overlay, bg=BG,
-                                           width=self._result_text_width,
-                                           height=self._result_text_height)
-        self.result_chars_frame.pack()
-        self.result_chars_frame.pack_propagate(False)
-        self.name_frame = tk.Frame(self.result_overlay, bg=BG, height=26, width=440)
-        self.name_frame.pack_propagate(False)
-        self.name_frame.pack(pady=(2, 0))
-        self.name_label = tk.Label(self.name_frame, text="", bg=BG, fg=MUTED,
-                                   font=("Segoe UI", 12, "bold"))
-        self.name_label.place(relx=0.5, rely=0.5, anchor="center")
-        self.tier_label = tk.Label(self.result_overlay, text="", font=("Segoe UI", 11, "bold"),
-                                   bg=BG, fg=MUTED, wraplength=430,
-                                   justify="center")
-        self.tier_label.pack(pady=(6, 0))
-        self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
-        self.result_overlay.place_forget()
-
+        # Result text and the star are painted straight onto the scene canvas.
+        # Tk frames are always opaque, so an overlay frame would put a dark
+        # plate over the backdrop behind the "1 in ..." text.
         self.fx_canvas = tk.Canvas(self.scene_frame, bg=BG, highlightthickness=0)
         self.fx_canvas.place(relx=0, rely=0, relwidth=1, relheight=1)
         self.fx_canvas.place_forget()
@@ -3315,6 +3375,8 @@ class RollForLuck:
 
     def _on_canvas_resize(self, event):
         self._draw_background()
+        if self._result_char_specs or self._result_name_item is not None:
+            self._layout_result()
         if not self._scene_active and not self._has_result:
             self._draw_idle_scene()
 
@@ -6622,39 +6684,143 @@ class RollForLuck:
                        and random.random() < RAINBOW_CHANCE.get(tier["name"], 0.0)))
         return palette, rainbow
 
+    def _result_font(self):
+        return tkfont.Font(family="Consolas", size=30, weight="bold")
+
+    def _layout_result(self):
+        """Centre the result block on the canvas, over the live backdrop."""
+        if not self._result_char_specs and self._result_name_item is None:
+            return
+        width = max(50, self.canvas.winfo_width())
+        height = max(50, self.canvas.winfo_height())
+        cx = width / 2.0
+        star_h = 222 if self._result_star_visible else 0
+        text_h = 58
+        name_gap = 2
+        name_h = 26
+        tier_gap = 6
+        tier_h = 22
+        total = star_h + text_h + name_gap + name_h + tier_gap + tier_h
+        top = height / 2.0 - total / 2.0
+        self._result_star_center = (cx, top + 110.0)
+        text_top = top + star_h
+        name_y = text_top + text_h + name_gap + name_h / 2.0
+        tier_y = text_top + text_h + name_gap + name_h + tier_gap + tier_h / 2.0
+        self._result_name_center = (cx, name_y)
+        self._result_tier_center = (cx, tier_y)
+
+        font = self._result_font()
+        line = font.metrics("linespace")
+        y = int(round(text_top + (text_h - line) / 2.0))
+        total_w = sum(char_w for _, _, char_w in self._result_char_specs)
+        x = cx - total_w / 2.0
+        base = []
+        for item, _ch, char_w in self._result_char_specs:
+            px = int(round(x))
+            self.canvas.coords(item, px, y)
+            base.append((item, px, y))
+            x += char_w
+        self._result_text_base = base
+
+        if self._result_name_item is not None:
+            self.canvas.coords(self._result_name_item, cx, name_y)
+        if self._result_tier_item is not None:
+            self.canvas.coords(self._result_tier_item, cx, tier_y)
+        self.canvas.tag_raise("result_text")
+        self.canvas.tag_raise("result_name")
+        self.canvas.tag_raise("result_tier")
+        if self._result_star_visible:
+            self._draw_star()
+
+    def _show_result_items(self):
+        try:
+            self.canvas.itemconfigure("result", state="normal")
+        except tk.TclError:
+            return
+        self._result_visible = True
+
+    def _hide_result_items(self):
+        try:
+            self.canvas.itemconfigure("result", state="hidden")
+        except tk.TclError:
+            pass
+        self._result_visible = False
+
+    def _clear_result(self):
+        self._stop_color_anim()
+        self._cancel_fly()
+        self._stop_text_shake()
+        try:
+            self.canvas.delete("result")
+        except tk.TclError:
+            pass
+        self._result_labels = []
+        self._result_text_base = []
+        self._result_char_specs = []
+        self._result_name_item = None
+        self._result_tier_item = None
+        self._result_name_center = (0.0, 0.0)
+        self._result_tier_center = (0.0, 0.0)
+        self._result_star_visible = False
+        self._result_visible = False
+        self._has_result = False
+
+    def _set_name_text(self, text):
+        if self._result_name_item is None:
+            return
+        try:
+            self.canvas.itemconfigure(self._result_name_item, text=text)
+        except tk.TclError:
+            pass
+
+    def _set_name_color(self, color):
+        if self._result_name_item is None:
+            return
+        try:
+            self.canvas.itemconfigure(self._result_name_item, fill=color)
+        except tk.TclError:
+            pass
+
+    def _set_name_offset(self, dx=0, dy=0):
+        if self._result_name_item is None:
+            return
+        bx, by = self._result_name_center
+        try:
+            self.canvas.coords(self._result_name_item, bx + dx, by + dy)
+        except tk.TclError:
+            pass
+
     def _show_result(self, result):
         self._stop_color_anim()
         self._reset_text_offset()
-        for widget in self.result_chars_frame.winfo_children():
-            widget.destroy()
+        self.canvas.delete("result")
         self._result_labels = []
+        self._result_text_base = []
+        self._result_char_specs = []
+        self._result_name_item = None
+        self._result_tier_item = None
+        self._result_star_visible = False
+        self._result_visible = False
 
         tier = TIERS[result["tier"]]
         self._result_palette, self._result_rainbow = self._pick_result_palette(tier)
         self._result_accent = self._result_palette[-1]
-        self._result_text_base = []
-        text_font = tkfont.Font(family="Consolas", size=30, weight="bold")
+        text_font = self._result_font()
         number = fmt_number(result["val"])
         prefix = "1 in "
-        prefix_widths = [text_font.measure(ch) for ch in prefix]
-        widths = [text_font.measure(ch) for ch in number]
-        total = sum(prefix_widths) + sum(widths)
-        x = max(0.0, (self._result_text_width - total) / 2)
-        y = max(0, (self._result_text_height
-                    - text_font.metrics("linespace")) // 2)
-        for ch, w in zip(prefix, prefix_widths):
-            lbl = tk.Label(self.result_chars_frame, text=ch,
-                           font=("Consolas", 30, "bold"), bg=BG, fg=MUTED)
-            lbl.place(x=int(x), y=y)
-            self._result_text_base.append((lbl, int(x), y))
-            x += w
-        for ch, w in zip(number, widths):
-            lbl = tk.Label(self.result_chars_frame, text=ch,
-                           font=("Consolas", 30, "bold"), bg=BG, fg=TEXT)
-            lbl.place(x=int(x), y=y)
-            self._result_labels.append(lbl)
-            self._result_text_base.append((lbl, int(x), y))
-            x += w
+        for ch in prefix:
+            item = self.canvas.create_text(
+                0, 0, text=ch, font=("Consolas", 30, "bold"),
+                fill=MUTED, anchor="nw", tags=("result", "result_text"))
+            self._result_char_specs.append(
+                (item, ch, text_font.measure(ch)))
+        for ch in number:
+            item = self.canvas.create_text(
+                0, 0, text=ch, font=("Consolas", 30, "bold"),
+                fill=TEXT, anchor="nw", tags=("result", "result_text"))
+            self._result_labels.append(item)
+            self._result_char_specs.append(
+                (item, ch, text_font.measure(ch)))
 
         self._result_tier = result["tier"]
         self._star_style = self._pick_star_style(result["tier"])
@@ -6669,8 +6835,15 @@ class RollForLuck:
         label_parts.append(tier["name"].upper())
         label = "   ·   ".join(label_parts)
         label_color = "#ffd166" if result.get("jackpot") else tier["name_color"]
-        self.tier_label.configure(text=label, fg=label_color)
-        self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
+        self._result_name_item = self.canvas.create_text(
+            0, 0, text="", font=("Segoe UI", 12, "bold"), fill=MUTED,
+            anchor="center", tags=("result", "result_name"))
+        self._result_tier_item = self.canvas.create_text(
+            0, 0, text=label, font=("Segoe UI", 11, "bold"),
+            fill=label_color, anchor="center", width=430,
+            justify="center", tags=("result", "result_tier"))
+        self._layout_result()
+        self._show_result_items()
 
         if self._result_rainbow:
             self._animate_colors()
@@ -6678,13 +6851,17 @@ class RollForLuck:
     def _apply_result_colors(self, phase):
         labels = self._result_labels
         count = max(1, len(labels))
-        for i, lbl in enumerate(labels):
+        for i, item in enumerate(labels):
             if self._result_rainbow:
                 hue = (i / count * 0.9 + phase) % 1.0
-                lbl.configure(fg=hsv_hex(hue, 0.8, 1.0))
+                color = hsv_hex(hue, 0.8, 1.0)
             else:
                 f = i / max(1, count - 1) if count > 1 else 0.0
-                lbl.configure(fg=gradient_color(self._result_palette, f))
+                color = gradient_color(self._result_palette, f)
+            try:
+                self.canvas.itemconfigure(item, fill=color)
+            except tk.TclError:
+                return
 
     def _restore_letter_colors(self):
         try:
@@ -6838,7 +7015,7 @@ class RollForLuck:
             except Exception:
                 pass
             self._scene_job = None
-        self.result_overlay.place_forget()
+        self._hide_result_items()
         self.canvas.delete("scene")
         self.canvas.delete("boom")
         self._draw_background()
@@ -7935,17 +8112,14 @@ class RollForLuck:
         self._hide_star()
         result = self._last_result
         if result is None or not self.state["star_spin"] or result["val"] < STAR_MIN:
+            self._result_star_visible = False
+            self._layout_result()
             return
         self._star_tier = result["tier"]
         self._star_angle = 0.0
         self._star_scale = 1.0
-        try:
-            if self.result_chars_frame.winfo_manager():
-                self.star_canvas.pack(before=self.result_chars_frame, pady=(0, 2))
-            else:
-                self.star_canvas.pack(pady=(0, 2))
-        except tk.TclError:
-            return
+        self._result_star_visible = True
+        self._layout_result()
         self._star_step()
 
     def _start_star_intro(self, result):
@@ -7957,8 +8131,8 @@ class RollForLuck:
         self._star_angle = 0.0
         self._star_boom_fired = False
         self._star_intro_result = result
-        self.name_label.configure(text="")
-        self.result_overlay.place_forget()
+        self._set_name_text("")
+        self._hide_result_items()
         self._fx_sparks = []
         for _ in range(140):
             self._fx_sparks.append({
@@ -8035,14 +8209,8 @@ class RollForLuck:
             self.fx_canvas.place_forget()
         except tk.TclError:
             pass
-        try:
-            self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
-            self.result_overlay.tkraise()
-            self.result_chars_frame.pack(pady=(0, 0))
-            self.name_frame.pack(pady=(2, 0))
-            self.tier_label.pack(pady=(6, 0))
-        except tk.TclError:
-            return
+        self._show_result_items()
+        self._layout_result()
         self._refresh_star()
         result = self._star_intro_result
         if result is not None:
@@ -8064,11 +8232,12 @@ class RollForLuck:
         self._fly_landed = set()
         # Put every letter at its starting offset before the overlay appears,
         # so there is no one-frame flash at the final position.
-        for i, (lbl, bx, by) in enumerate(self._result_text_base):
+        for i, (item, bx, by) in enumerate(self._result_text_base):
             direction = -1.0 if i % 2 == 0 else 1.0
             drift = (i % 5) - 2
-            lbl.place(x=bx + int(round(drift * 7)),
-                      y=by + int(round(direction * 118)))
+            self.canvas.coords(
+                item, bx + int(round(drift * 7)),
+                by + int(round(direction * 118)))
         self._fly_start = time.perf_counter()
         self._fly_job = self.root.after(16, self._fly_step)
 
@@ -8082,7 +8251,7 @@ class RollForLuck:
             stagger = 0.038
             elapsed = time.perf_counter() - self._fly_start
             done = True
-            for i, (lbl, bx, by) in enumerate(base):
+            for i, (item, bx, by) in enumerate(base):
                 local = (elapsed - i * stagger) / duration
                 if local < 1.0:
                     done = False
@@ -8093,15 +8262,15 @@ class RollForLuck:
                 yoff = int(round(direction * 118 * (1.0 - ease)))
                 drift = (i % 5) - 2
                 xoff = int(round(drift * 7 * (1.0 - ease)))
-                lbl.place(x=bx + xoff, y=by + yoff)
+                self.canvas.coords(item, bx + xoff, by + yoff)
                 if p >= 1.0 and i not in self._fly_landed:
                     self._fly_landed.add(i)
                     if not self._result_rainbow:
-                        lbl.configure(fg="#ffffff")
+                        self.canvas.itemconfigure(item, fill="#ffffff")
                         self.root.after(70, self._restore_letter_colors)
             if done:
-                for lbl, bx, by in base:
-                    lbl.place(x=bx, y=by)
+                for item, bx, by in base:
+                    self.canvas.coords(item, bx, by)
                 self._fly_job = None
                 self._start_text_shake(self._last_result)
             else:
@@ -8130,10 +8299,10 @@ class RollForLuck:
             if not base:
                 self._shake_job = None
                 return
-            for i, (lbl, bx, by) in enumerate(base):
+            for i, (item, bx, by) in enumerate(base):
                 dy = math.sin(self._shake_phase + i * 0.55) * self._shake_amp
                 dx = math.cos(self._shake_phase * 0.73 + i * 0.33) * self._shake_amp * 0.5
-                lbl.place(x=bx + int(round(dx)), y=by + int(round(dy)))
+                self.canvas.coords(item, bx + int(round(dx)), by + int(round(dy)))
             self._shake_job = self.root.after(self._shake_interval, self._shake_step)
         except tk.TclError:
             return
@@ -8146,8 +8315,8 @@ class RollForLuck:
                 pass
             self._shake_job = None
         try:
-            for lbl, bx, by in self._result_text_base:
-                lbl.place(x=bx, y=by)
+            for item, bx, by in self._result_text_base:
+                self.canvas.coords(item, bx, by)
         except tk.TclError:
             pass
 
@@ -8162,10 +8331,6 @@ class RollForLuck:
     def _reset_text_offset(self):
         self._cancel_fly()
         self._stop_text_shake()
-        try:
-            self.result_chars_frame.pack_configure(pady=(0, 0))
-        except tk.TclError:
-            pass
 
     def _star_step(self):
         try:
@@ -8177,7 +8342,12 @@ class RollForLuck:
             return
 
     def _draw_star(self, scale=1.0, boom=0.0):
-        c = self.star_canvas
+        if not self._result_star_visible:
+            return
+        star_x, star_y = self._result_star_center
+        c = _CanvasTransform(
+            self.canvas, star_x - 110, star_y - 110, 220 / 170,
+            tags=("result_star",))
         c.delete("all")
         if self._result_rainbow:
             color = hsv_hex((time.time() * 0.42) % 1.0)
@@ -8368,9 +8538,13 @@ class RollForLuck:
                               fill="#ffffff", outline="",
                               stipple="gray12" if boom < 0.95 else "")
 
-        # The drawing above targets a 170px canvas; scale it up to fill the
-        # larger star canvas so the reveal is much more visible.
-        c.scale("all", 0, 0, 220 / 170, 220 / 170)
+        # Mark the freshly drawn star so result visibility toggles include it,
+        # then keep the text above the star layer.
+        for item in self.canvas.find_withtag("result_star"):
+            self.canvas.addtag_withtag("result", item)
+        self.canvas.tag_raise("result_text")
+        self.canvas.tag_raise("result_name")
+        self.canvas.tag_raise("result_tier")
 
     def _draw_intro_star(self, scale, boom=0.0):
         c = self.fx_canvas
@@ -8521,16 +8695,9 @@ class RollForLuck:
                                    outline="", stipple=stipple)
 
     def _ensure_text_frames(self):
-        try:
-            self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
-            if not self.result_chars_frame.winfo_manager():
-                self.result_chars_frame.pack()
-            if not self.name_frame.winfo_manager():
-                self.name_frame.pack(pady=(2, 0))
-            if not self.tier_label.winfo_manager():
-                self.tier_label.pack(pady=(6, 0))
-        except tk.TclError:
-            pass
+        # Result text now lives on the scene canvas; keep it in front.
+        self._show_result_items()
+        self._layout_result()
 
     def _hide_star(self):
         intro_active = self._star_intro_job is not None
@@ -8542,9 +8709,9 @@ class RollForLuck:
                 except Exception:
                     pass
                 setattr(self, attr, None)
+        self._result_star_visible = False
         try:
-            self.star_canvas.pack_forget()
-            self.star_canvas.delete("all")
+            self.canvas.delete("result_star")
         except tk.TclError:
             pass
         try:
@@ -8564,24 +8731,24 @@ class RollForLuck:
         self._name_shake_amp = min(8, 2 + result["tier"])
         self._name_shake_delay = 22 + result["tier"] * 3
         name = random.choice(LUCK_NAMES[tier["name"]])
-        self.name_label.place_configure(x=0, y=0)
-        self.name_label.configure(fg=self._result_accent)
+        self._set_name_text("")
+        self._set_name_color(self._result_accent)
+        self._set_name_offset()
         if result["val"] < NAME_TWO:
-            self.name_label.configure(text=name)
+            self._set_name_text(name)
             self._jitter_name(2)
             return
         step = 2 if result["val"] < NAME_ONE else 1
         self._name_target = name
         self._name_pos = 0
-        self.name_label.configure(text="")
         self._name_job = self.root.after(80, lambda: self._name_tick(step, tier))
 
     def _name_tick(self, step, tier):
         try:
             self._name_pos = min(len(self._name_target), self._name_pos + step)
-            self.name_label.configure(text=self._name_target[:self._name_pos])
+            self._set_name_text(self._name_target[:self._name_pos])
             self._jitter_name(3)
-            self.name_label.configure(fg="#ffffff")
+            self._set_name_color("#ffffff")
             self.root.after(70, lambda: self._flash_name(self._result_accent))
             if self._name_pos < len(self._name_target):
                 self._name_job = self.root.after(85, lambda: self._name_tick(step, tier))
@@ -8592,19 +8759,19 @@ class RollForLuck:
 
     def _flash_name(self, color):
         try:
-            self.name_label.configure(fg=color)
+            self._set_name_color(color)
         except tk.TclError:
             pass
 
     def _jitter_name(self, steps):
         try:
             if steps <= 0:
-                self.name_label.place_configure(x=0, y=0)
+                self._set_name_offset()
                 return
             amp = max(1, int(round(self._name_shake_amp)))
-            self.name_label.place_configure(
-                x=random.randint(-amp, amp),
-                y=random.randint(max(-amp // 2, -4), max(amp // 2, 1)))
+            self._set_name_offset(
+                random.randint(-amp, amp),
+                random.randint(max(-amp // 2, -4), max(amp // 2, 1)))
             self.root.after(self._name_shake_delay,
                             lambda: self._jitter_name(steps - 1))
         except tk.TclError:
@@ -9120,8 +9287,7 @@ class RollForLuck:
         self._hide_star()
         self._cancel_name_build()
         self._reset_text_offset()
-        self.name_label.configure(text="")
-        self.result_overlay.place_forget()
+        self._clear_result()
         self._draw_idle_scene()
         self._dirty = True
         self.save_state()

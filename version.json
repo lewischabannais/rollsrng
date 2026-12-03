@@ -1,5 +1,5 @@
 {
-  "version": "0.2.4",
+  "version": "0.2.5",
   "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
-  "notes": "Animation polish pass: living idle screen and twinkling sky, dimensional dice with squash and sheen, rebuilt tsunami and volcano cinematics with hit-stop impacts, smoother star reveals, landing flashes, and a livelier music visualizer."
+  "notes": "Transparent result reveal: the giant \"1 in ...\" number, star, result name and rarity label are now painted directly on the scene canvas, so each animated backdrop shows through instead of a solid dark plate."
 }

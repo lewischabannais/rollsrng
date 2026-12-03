@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.2.4** — a single-file dice clicker game for Windows, built with
+Version **0.2.5** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -31,7 +31,9 @@ player's full JSON save, edit or delete one, and reset every player at once.
   squash-and-stretch landings; every die is drawn with a rounded, physical body.
 - Animated result text that flies in one letter at a time with alternating
   springy arcs, a landing flash, shaking that scales with rarity, star reveals,
-  critical rolls, particles, and an optional Fast mode. Eight star silhouettes
+  critical rolls, particles, and an optional Fast mode. The result number,
+  star, name, and rarity label are painted directly over the live backdrop, so
+  no dark plate covers the scene. Eight star silhouettes
   (classic, sparkle, sunburst, flower, gear, crystal, ringed, comet) can be
   picked by hand or left on AUTO.
 - Cinematic critical hits: lightning and rain over a storm sea, a layered
