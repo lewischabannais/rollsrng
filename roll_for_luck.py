@@ -49,7 +49,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.2.5"
+GAME_VERSION = "0.2.6"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -148,6 +148,7 @@ CRIT_POWER_STEP = 5.0          # +5x crit multiplier per level
 CRIT_POWER_BASE = 10.0         # crits start at x10
 AUTO_LUCK_PER_LEVEL = 0.05     # extra luck curve on auto rolls
 MULTI_BONUS_PER_LEVEL = 0.08   # +8% LP per extra die per level
+MULTI_LP_STEP = 0.10           # +10% LP per Multi Roll level (starts at 1.10x)
 TIER_FLOOR_CHANCE = 0.0025     # 0.25% per level to floor a roll at Mythic
 TIER_FLOOR_VALUE = 50_001
 GOLD_CRIT_PER_LEVEL = 0.30     # +30% LP from crits per level
@@ -575,7 +576,7 @@ UPGRADES = {
     "autoroll":      {"name": "⚡ Auto Roller", "desc": "Buy once to unlock automatic rolls every 4s.", "base": 750, "growth": 2.0, "max": 1},
     "autospeed":     {"name": "🏃 Auto Speed", "desc": "Auto Roller is 18% faster per level (min 0.5s).", "base": 140, "growth": 1.70, "max": 12},
     "fastroll":      {"name": "⚡ Fast Roll", "desc": "Buy once to unlock the FAST toggle — skips the whole dice scene.", "base": 1_500, "growth": 2.0, "max": 1},
-    "multi":         {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level.", "base": 160, "growth": 2.2, "max": None},
+    "multi":         {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level. Each level also adds +10% LP.", "base": 1_500, "growth": 2.35, "max": None},
     "fortune":       {"name": "💎 Fortune", "desc": "+10% Luck Points earned per level.", "base": 100, "growth": 1.88, "max": None},
     "crit":          {"name": "🎯 Crit Luck", "desc": "+1.5% chance per level that a roll is a critical hit (max 60%).", "base": 220, "growth": 1.98, "max": 40},
     "critpower":     {"name": "💥 Crit Power", "desc": "Critical hits multiply rolls by +5× per level (starts at ×10).", "base": 3_000, "growth": 2.15, "max": 20},
@@ -5986,6 +5987,10 @@ class RollForLuck:
             return 1e18
         return min(1e18, 1.0 + FORTUNE_PER_LEVEL * max(0.0, level))
 
+    def _multi_lp_mult(self):
+        """LP multiplier from Multi Roll: 1.10x at level 1, +0.10x per level."""
+        return min(1e18, 1.0 + MULTI_LP_STEP * self._upgrade_level("multi"))
+
     def _tier_floor_chance(self):
         return min(0.50, TIER_FLOOR_CHANCE * self._upgrade_level("tierfloor"))
 
@@ -6526,6 +6531,7 @@ class RollForLuck:
         multi_factor = 1.0 + (MULTI_BONUS_PER_LEVEL
                               * self._upgrade_level("multibonus")
                               * max(0, count - 1))
+        multi_lp_factor = self._multi_lp_mult()
         combo_factor = self._combo_mult()
         gold_level = self._upgrade_level("goldcrit")
         star_level = self._upgrade_level("starfortune")
@@ -6544,7 +6550,7 @@ class RollForLuck:
             cell["best"] = max(cell["best"], r["val"])
             self.state["rolls"] += 1
             self.state["best"] = max(self.state["best"], r["val"])
-        total *= multi_factor * combo_factor
+        total *= multi_factor * multi_lp_factor * combo_factor
         if self.state["best"] > previous_best:
             self._public_mark_dirty()
         # Newest results first: appendleft in roll order so the feed starts
@@ -7278,14 +7284,36 @@ class RollForLuck:
             p = min(1.0, (t - start) / entry)
             e = ease_out_cubic(p)
             accent = colors[i]
+            jackpot = bool(r.get("jackpot"))
+            crit = bool(r.get("crit"))
+            special = jackpot or crit
+            if jackpot:
+                # Jackpot dice cycle through the spectrum like the cinematic
+                # rainbow die, so a lucky extra roll is readable at a glance.
+                die_accent = "#ffffff"
+                die_kwargs = {
+                    "fill": hsv_hex((t * 1.1 + i * 0.17) % 1.0, 0.72, 1.0),
+                    "pip": "#ffffff", "outline": "#ffffff", "width": 3,
+                }
+            elif crit:
+                # Crit dice use the same gold body as the Golden Crit scene.
+                die_accent = "#fff2ad"
+                die_kwargs = {
+                    "fill": "#ffd35e", "pip": "#6b3b00",
+                    "outline": "#fff6c7", "width": 3,
+                }
+            else:
+                die_accent = accent
+                die_kwargs = {}
             if p < 1.0:
                 y = ty - 180 * (1.0 - e)
                 angle = (1.0 - e) * 720 + i * 23
                 face = (data["faces"][i] + int(e * 17)) % 6 + 1
                 drop_size = size * (0.55 + 0.45 * e)
                 self._draw_die(tx, y, drop_size, angle, face,
-                               tag=("scene", "scene_die"), accent=accent,
-                               shadow=count <= 12)
+                               tag=("scene", "scene_die"),
+                               accent=die_accent, shadow=count <= 12,
+                               **die_kwargs)
                 continue
 
             land = t - (start + entry)
@@ -7296,12 +7324,18 @@ class RollForLuck:
                 bounce = math.sin(phase) * size * 0.10
                 squash = 1.0 + 0.10 * math.cos(phase)
             y = ty - bounce
+            if special:
+                glow = size * (0.72 + 0.035 * math.sin(t * 28 + i))
+                self.canvas.create_oval(
+                    tx - glow, y - glow, tx + glow, y + glow,
+                    outline=("#ffffff" if jackpot else "#ffe89a"),
+                    width=2, dash=(4, 5), tags=("scene", "scene_die"))
             if i == best_index and t >= 0.64:
                 pulse = 1.0 + 0.035 * math.sin(t * 34 + i)
                 rr = size * 0.68 * pulse
                 self.canvas.create_oval(
                     tx - rr, y - rr, tx + rr, y + rr,
-                    outline=accent, width=2, dash=(4, 4),
+                    outline=die_accent, width=2, dash=(4, 4),
                     tags=("scene", "scene_die"))
                 for s in range(6):
                     ang = t * 2.6 + s * math.tau / 6
@@ -7315,19 +7349,24 @@ class RollForLuck:
                         fill="#ffffff", outline="",
                         tags=("scene", "scene_die"))
             self._draw_die(tx, y, size, 0, data["faces"][i],
-                           tag=("scene", "scene_die"), accent=accent,
+                           tag=("scene", "scene_die"), accent=die_accent,
                            shadow=count <= 12, squash=squash,
-                           depth=count <= 20, sheen=count <= 10)
+                           depth=count <= 20, sheen=count <= 10,
+                           **die_kwargs)
 
+            label_color = ("#ffffff" if jackpot else
+                           "#ffe89a" if crit else accent)
             item = label_items.get(i)
             if item is None:
                 label_size = max(7, min(11, int(size * 0.16)))
                 item = self.canvas.create_text(
                     tx, ty + size / 2 + 33,
-                    text=labels[i], fill=accent,
+                    text=labels[i], fill=label_color,
                     font=("Segoe UI", label_size, "bold"),
                     tags=("scene", "scene_label"))
                 label_items[i] = item
+            elif special:
+                self.canvas.itemconfigure(item, fill=label_color)
             if i not in label_settled:
                 label_p = min(1.0, land / 0.16) if land > 0 else 0.0
                 lift = 20 * (1.0 - ease_out_cubic(label_p))
@@ -8953,7 +8992,7 @@ class RollForLuck:
                 info = "Owned ✓ · toggle it in Settings" if level else "Buy once to unlock the FAST toggle"
             elif key == "multi":
                 info = (f"Lv {fmt_number(level)} · {fmt_number(1 + level_num)} "
-                        "result(s) per click")
+                        f"result(s) per click · LP ×{self._multi_lp_mult():.2f}")
             elif key == "fortune":
                 info = (f"Lv {fmt_number(level)} · "
                         f"+{fmt_number((self._fortune_mult() - 1) * 100)}% LP")

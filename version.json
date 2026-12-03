@@ -1,5 +1,5 @@
 {
-  "version": "0.2.5",
+  "version": "0.2.6",
   "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
-  "notes": "Transparent result reveal: the giant \"1 in ...\" number, star, result name and rarity label are now painted directly on the scene canvas, so each animated backdrop shows through instead of a solid dark plate."
+  "notes": "Multi Roll rework: jackpot extra dice roll as animated rainbow dice and crit dice roll gold. Multi Roll costs more and now adds +10% LP per level (1.10x at level 1, +0.10x per upgrade)."
 }

@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.2.5** — a single-file dice clicker game for Windows, built with
+Version **0.2.6** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -24,7 +24,10 @@ player's full JSON save, edit or delete one, and reset every player at once.
 - Rolls go from 1 to effectively infinite values; huge results switch to
   scientific notation and never clamp.
 - Multi Roll shows every die side by side and keeps every result in the
-  newest-first recent feed.
+  newest-first recent feed. Jackpot dice cycle through a rainbow body, crit
+  dice use the Golden Crit gold body, and every Multi Roll level now adds
+  +10% LP (1.10x at level 1, +0.10x per upgrade) on top of the extra die.
+  Multi Roll costs more to compensate.
 - A living start screen: the idle die bobs and tilts, background stars twinkle,
   and the occasional shooting star crosses the sky.
 - Dimensional dice with drop shadows, beveled side faces, glossy sheen, and
