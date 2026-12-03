@@ -49,7 +49,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.1.1"
+GAME_VERSION = "0.2.0"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -129,7 +129,7 @@ def install_update_source(source, target_path):
         raise OSError("the installed game file is too small")
     return target_path
 
-REBIRTH_COST = 1_000_000
+REBIRTH_COST = 5_000_000
 
 # Progression tuning. The luck curve is the log10 multiplier applied to every
 # roll. Upgrade levels add a little each time, while rebirths use a
@@ -141,6 +141,25 @@ REBIRTH_LUCK_STEP = 0.75
 CRIT_PER_LEVEL = 0.015
 CRIT_CHANCE_CAP = 0.60
 FORTUNE_PER_LEVEL = 0.10
+
+# v0.2.0 progression layer. The new upgrades are deliberately expensive: they
+# are long-term goals that turn a lucky run into a build, not instant wins.
+CRIT_POWER_STEP = 5.0          # +5x crit multiplier per level
+CRIT_POWER_BASE = 10.0         # crits start at x10
+AUTO_LUCK_PER_LEVEL = 0.05     # extra luck curve on auto rolls
+MULTI_BONUS_PER_LEVEL = 0.08   # +8% LP per extra die per level
+TIER_FLOOR_CHANCE = 0.0025     # 0.25% per level to floor a roll at Mythic
+TIER_FLOOR_VALUE = 50_001
+GOLD_CRIT_PER_LEVEL = 0.30     # +30% LP from crits per level
+COMBO_PER_LEVEL = 0.01         # +1% LP per combo step per level
+COMBO_CAP = 3.0                # combo can add at most +300% LP
+COMBO_WINDOW = 6.0             # seconds before the combo chain resets
+OVERCLOCK_STEP = 0.87          # auto interval multiplier per level
+AUTO_INTERVAL_FLOOR = 0.15
+REBIRTH_MASTERY_PER_LEVEL = 0.10
+JACKPOT_CHANCE_PER_LEVEL = 0.002
+JACKPOT_MULT = 100
+STAR_FORTUNE_PER_LEVEL = 0.10
 
 # World leaderboard seasons. Every player derives the same dates from this
 # fixed anchor, so no server-side clock is needed. 5 weeks = 35 days.
@@ -552,15 +571,31 @@ RAINBOW_CHANCE = {"Rainbow": 1.0, "Prismatic": 0.30, "Ethereal": 0.20, "Infinity
 
 # --- upgrades ----------------------------------------------------------------
 UPGRADES = {
-    "luck":      {"name": "🍀 Luck Charm", "desc": "Bigger, luckier rolls (+0.06 luck curve).", "base": 25, "growth": 1.65, "max": None},
-    "autoroll":  {"name": "⚡ Auto Roller", "desc": "Buy once to unlock automatic rolls every 4s.", "base": 500, "growth": 2.0, "max": 1},
-    "autospeed": {"name": "🏃 Auto Speed", "desc": "Auto Roller is 18% faster per level (min 0.5s).", "base": 100, "growth": 1.65, "max": 12},
-    "fastroll":  {"name": "⚡ Fast Roll", "desc": "Buy once to unlock the FAST toggle — skips the whole dice scene.", "base": 1_000, "growth": 2.0, "max": 1},
-    "multi":     {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level.", "base": 110, "growth": 2.1, "max": None},
-    "fortune":   {"name": "💎 Fortune", "desc": "+10% Luck Points earned per level.", "base": 75, "growth": 1.8, "max": None},
-    "crit":      {"name": "🎯 Crit Luck", "desc": "+1.5% chance per level that a roll is x10 (max 60%).", "base": 150, "growth": 1.9, "max": 40},
+    "luck":          {"name": "🍀 Luck Charm", "desc": "Bigger, luckier rolls (+0.06 luck curve).", "base": 30, "growth": 1.72, "max": None},
+    "autoroll":      {"name": "⚡ Auto Roller", "desc": "Buy once to unlock automatic rolls every 4s.", "base": 750, "growth": 2.0, "max": 1},
+    "autospeed":     {"name": "🏃 Auto Speed", "desc": "Auto Roller is 18% faster per level (min 0.5s).", "base": 140, "growth": 1.70, "max": 12},
+    "fastroll":      {"name": "⚡ Fast Roll", "desc": "Buy once to unlock the FAST toggle — skips the whole dice scene.", "base": 1_500, "growth": 2.0, "max": 1},
+    "multi":         {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level.", "base": 160, "growth": 2.2, "max": None},
+    "fortune":       {"name": "💎 Fortune", "desc": "+10% Luck Points earned per level.", "base": 100, "growth": 1.88, "max": None},
+    "crit":          {"name": "🎯 Crit Luck", "desc": "+1.5% chance per level that a roll is a critical hit (max 60%).", "base": 220, "growth": 1.98, "max": 40},
+    "critpower":     {"name": "💥 Crit Power", "desc": "Critical hits multiply rolls by +5× per level (starts at ×10).", "base": 3_000, "growth": 2.15, "max": 20},
+    "multibonus":    {"name": "🎲 Multi Bonus", "desc": "+8% LP per extra die per level. Multi Roll gets much richer.", "base": 1_800, "growth": 2.0, "max": 25},
+    "autoluck":      {"name": "🌙 Auto Luck", "desc": "Auto rolls gain +0.05 luck curve per level. Requires Auto Roller.", "base": 4_000, "growth": 2.05, "max": 20},
+    "tierfloor":     {"name": "🎖 Tier Floor", "desc": "0.25% chance per level to turn any roll into at least a Mythic (50K).", "base": 25_000, "growth": 2.1, "max": 40},
+    "goldcrit":      {"name": "✨ Golden Crit", "desc": "+30% LP from critical hits per level.", "base": 2_500, "growth": 2.05, "max": 20},
+    "combo":         {"name": "🔥 Combo", "desc": "Consecutive rolls build +1% LP per level per combo step (max +300%).", "base": 2_000, "growth": 1.95, "max": 30},
+    "overclock":     {"name": "🚀 Overclock", "desc": "Auto interval ×0.87 per level (down to 0.15s). Requires Auto Roller.", "base": 8_000, "growth": 2.15, "max": 25},
+    "rebirthmastery":{"name": "🌟 Rebirth Mastery", "desc": "+10% permanent rebirth luck per level.", "base": 30_000, "growth": 2.3, "max": 20},
+    "jackpot":       {"name": "🎰 Jackpot", "desc": "0.2% chance per level for a ×100 jackpot roll.", "base": 50_000, "growth": 2.25, "max": 25},
+    "starfortune":   {"name": "🌠 Star Fortune", "desc": "Rolls of 20K+ earn +10% LP per level.", "base": 6_000, "growth": 2.0, "max": 20},
 }
-UPGRADE_ORDER = ["luck", "autoroll", "autospeed", "fastroll", "multi", "fortune", "crit"]
+UPGRADE_GROUPS = (
+    ("CORE LUCK", ("luck", "fortune", "crit", "critpower", "fastroll")),
+    ("AUTOMATION", ("autoroll", "autospeed", "overclock", "autoluck")),
+    ("MULTI & COMBO", ("multi", "multibonus", "combo", "starfortune")),
+    ("PRESTIGE", ("tierfloor", "goldcrit", "jackpot", "rebirthmastery")),
+)
+UPGRADE_ORDER = [key for _group, _keys in UPGRADE_GROUPS for key in _keys]
 
 STAR_MIN = 20_000          # spinning star appears at 20k+
 NAME_TWO = 50_000          # 50k+: name builds 2 letters at a time
@@ -783,6 +818,8 @@ def default_state():
         "sfx_volume": DEFAULT_SFX_VOLUME,
         "music_track": 0,
         "color_mode": "random",
+        "star_style": "auto",
+        "bg_style": "galaxy",
     }
 
 
@@ -823,6 +860,10 @@ def state_from_mapping(data):
                    _coerce_int(data["music_track"], 0)))
     if data.get("color_mode") in ("random", "tier", "rainbow"):
         st["color_mode"] = data["color_mode"]
+    if data.get("star_style") in ("auto",) + STAR_STYLES:
+        st["star_style"] = data["star_style"]
+    if data.get("bg_style") in BACKGROUNDS:
+        st["bg_style"] = data["bg_style"]
     if isinstance(data.get("admin_used"), bool):
         st["admin_used"] = data["admin_used"]
     if isinstance(data.get("public_on"), bool):
@@ -881,7 +922,9 @@ def state_from_mapping(data):
             except (TypeError, ValueError, OverflowError):
                 when = 0.0
             entries.append({"val": value, "tier": tier,
-                            "crit": bool(item.get("crit")), "when": when})
+                            "crit": bool(item.get("crit")),
+                            "jackpot": bool(item.get("jackpot")),
+                            "when": when})
         entries.sort(key=lambda e: (e["val"], e["crit"]), reverse=True)
         st["leaderboard"] = entries[:LEADERBOARD_SIZE]
     return st
@@ -1269,7 +1312,7 @@ def hsv_hex(h, s=0.85, v=1.0):
 def _generated_color_themes():
     """Build a huge, evenly-spaced family of vivid three-colour themes."""
     themes = []
-    steps = 48
+    steps = 78
     for step in range(steps):
         hue = step / steps
         themes.extend([
@@ -1300,7 +1343,7 @@ def _generated_color_themes():
     return themes
 
 
-# 40 hand-picked themes + 480 generated ones = 520 shared palettes.
+# 40 hand-picked themes + 780 generated ones = 820 shared palettes.
 COLOR_THEMES.extend(_generated_color_themes())
 
 
@@ -1344,6 +1387,67 @@ def star_points(cx, cy, outer, inner, rotation=0.0, points=5):
         radius = outer if i % 2 == 0 else inner
         angle = rotation + i * math.pi / points - math.pi / 2
         pts.append((cx + math.cos(angle) * radius, cy + math.sin(angle) * radius))
+    return pts
+
+
+# The result star is not one fixed drawing any more. Each style has its own
+# silhouette, so a Divine roll can feel different from an Infinity roll even
+# when they share a palette.
+STAR_STYLES = (
+    "classic", "sparkle", "sunburst", "flower",
+    "gear", "crystal", "ring", "comet",
+)
+STAR_STYLE_LABELS = {
+    "auto": "AUTO",
+    "classic": "CLASSIC",
+    "sparkle": "SPARKLE",
+    "sunburst": "SUNBURST",
+    "flower": "FLOWER",
+    "gear": "GEAR",
+    "crystal": "CRYSTAL",
+    "ring": "RINGED",
+    "comet": "COMET",
+}
+
+# Full-canvas backdrops, selectable from Settings. They are painted once per
+# size/style and kept underneath every die, result and particle.
+BACKGROUNDS = ("galaxy", "nebula", "aurora", "starfield", "grid", "void")
+BACKGROUND_LABELS = {
+    "galaxy": "GALAXY",
+    "nebula": "NEBULA",
+    "aurora": "AURORA",
+    "starfield": "STARFIELD",
+    "grid": "RETRO GRID",
+    "void": "DEEP VOID",
+}
+
+
+def star_shape_points(style, cx, cy, outer, inner, rotation=0.0):
+    """Return the main polygon for one of the v0.2 star silhouettes."""
+    if style == "sparkle":
+        return star_points(cx, cy, outer, inner * 0.42, rotation, points=4)
+    if style == "sunburst":
+        return star_points(cx, cy, outer, inner * 1.22, rotation, points=12)
+    if style == "flower":
+        return star_points(cx, cy, outer, inner * 0.86, rotation, points=8)
+    if style == "gear":
+        return star_points(cx, cy, outer, inner * 1.42, rotation, points=10)
+    if style == "crystal":
+        return star_points(cx, cy, outer, inner * 0.55, rotation, points=6)
+    return star_points(cx, cy, outer, inner, rotation, points=5)
+
+
+def heart_points(cx, cy, size, rotation=0.0):
+    """A small filled heart for the confetti particle family."""
+    pts = []
+    for step in range(28):
+        t = step / 28.0 * math.tau
+        x = 16.0 * math.sin(t) ** 3
+        y = -(13.0 * math.cos(t) - 5.0 * math.cos(2 * t)
+              - 2.0 * math.cos(3 * t) - math.cos(4 * t))
+        ca, sa = math.cos(rotation), math.sin(rotation)
+        pts.append((cx + (x * ca - y * sa) * size / 16.0,
+                    cy + (x * sa + y * ca) * size / 16.0))
     return pts
 
 
@@ -1675,6 +1779,122 @@ MUSIC_TRACKS = [
             (69.30, (138.59, 174.61, 207.65, 261.63)),    # Dbmaj7
             (116.54, (233.08, 277.18, 349.23, 415.30)),   # Bbm7
             (65.41, (130.81, 164.81, 196.00, 246.94)),    # C7
+        ],
+    },
+    {
+        "name": "Rainy Window",
+        "bpm": 72.0,
+        "pad": 0.052,
+        "bass": 0.120,
+        "arp": 0.022,
+        "lead": 0.030,
+        "shimmer": 0.012,
+        "drums": 0.24,
+        "swing": 0.06,
+        "seed": 97,
+        "pad_wave": "warm",
+        "lead_wave": "glass",
+        "bass_style": "half",
+        "drum_style": "half",
+        "clap": False,
+        "vinyl": 0.020,
+        "rain": 0.012,
+        "chords": [
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (116.54, (233.08, 293.66, 349.23, 440.00)),   # Bbmaj7
+            (98.00, (196.00, 233.08, 293.66, 349.23)),    # Gm7
+            (110.00, (220.00, 277.18, 329.63, 349.23)),   # A7
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (116.54, (233.08, 293.66, 349.23, 440.00)),   # Bbmaj7
+            (87.31, (174.61, 207.65, 261.63, 311.13)),    # Fm7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
+        ],
+    },
+    {
+        "name": "Tape Dreams",
+        "bpm": 80.0,
+        "pad": 0.046,
+        "bass": 0.128,
+        "arp": 0.024,
+        "lead": 0.028,
+        "shimmer": 0.010,
+        "drums": 0.34,
+        "swing": 0.08,
+        "seed": 101,
+        "pad_wave": "warm",
+        "lead_wave": "pluck",
+        "bass_style": "lounge",
+        "drum_style": "lounge",
+        "clap": False,
+        "vinyl": 0.028,
+        "rain": 0.0,
+        "chords": [
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (82.41, (164.81, 196.00, 246.94, 293.66)),    # Em7
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (130.81, (261.63, 329.63, 392.00, 493.88)),   # Cmaj7
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (82.41, (164.81, 196.00, 246.94, 293.66)),    # Em7
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
+        ],
+    },
+    {
+        "name": "Midnight Study",
+        "bpm": 68.0,
+        "pad": 0.056,
+        "bass": 0.115,
+        "arp": 0.020,
+        "lead": 0.032,
+        "shimmer": 0.013,
+        "drums": 0.20,
+        "swing": 0.04,
+        "seed": 113,
+        "pad_wave": "warm",
+        "lead_wave": "glass",
+        "bass_style": "half",
+        "drum_style": "half",
+        "clap": False,
+        "vinyl": 0.018,
+        "rain": 0.008,
+        "chords": [
+            (110.00, (220.00, 261.63, 329.63, 392.00)),   # Am7
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (130.81, (261.63, 329.63, 392.00, 493.88)),   # Cmaj7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
+            (110.00, (220.00, 261.63, 329.63, 392.00)),   # Am7
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
+        ],
+    },
+    {
+        "name": "Coffee & Clovers",
+        "bpm": 88.0,
+        "pad": 0.042,
+        "bass": 0.132,
+        "arp": 0.027,
+        "lead": 0.030,
+        "shimmer": 0.010,
+        "drums": 0.44,
+        "swing": 0.10,
+        "seed": 127,
+        "pad_wave": "warm",
+        "lead_wave": "bright",
+        "bass_style": "lounge",
+        "drum_style": "lounge",
+        "clap": False,
+        "vinyl": 0.022,
+        "rain": 0.0,
+        "chords": [
+            (130.81, (261.63, 329.63, 392.00, 493.88)),   # Cmaj7
+            (110.00, (220.00, 261.63, 329.63, 392.00)),   # Am7
+            (87.31, (174.61, 220.00, 261.63, 329.63)),    # Fmaj7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
+            (130.81, (261.63, 329.63, 392.00, 493.88)),   # Cmaj7
+            (110.00, (220.00, 261.63, 329.63, 392.00)),   # Am7
+            (73.42, (146.83, 174.61, 220.00, 261.63)),    # Dm7
+            (98.00, (196.00, 246.94, 293.66, 349.23)),    # G7
         ],
     },
 ]
@@ -2019,6 +2239,38 @@ def _synth_music(track):
     add_pingpong(0.23, 0.30, 0.42)
     add_pingpong(0.41, 0.18, 0.20)
 
+    # Lofi texture: vinyl hiss, sparse crackle pops and a soft rain bed. These
+    # are mixed after the instruments so they glue the loop together instead
+    # of sounding like a separate layer.
+    vinyl = float(track.get("vinyl", 0.0) or 0.0)
+    if vinyl > 0.0:
+        crackle = random.Random(int(track.get("seed", 7)) + 991)
+        prev_l = prev_r = 0.0
+        for index in range(count):
+            nl = crackle.uniform(-1.0, 1.0)
+            nr = crackle.uniform(-1.0, 1.0)
+            if crackle.random() < 0.00055:
+                pop = crackle.uniform(-3.2, 3.2)
+                nl += pop
+                nr += pop * 0.72
+            high_l = nl - prev_l
+            high_r = nr - prev_r
+            prev_l, prev_r = nl, nr
+            buf[index * 2] += high_l * vinyl * 0.085
+            buf[index * 2 + 1] += high_r * vinyl * 0.085
+    rain = float(track.get("rain", 0.0) or 0.0)
+    if rain > 0.0:
+        drops = random.Random(int(track.get("seed", 7)) + 1777)
+        low_l = low_r = 0.0
+        for index in range(count):
+            nl = drops.uniform(-1.0, 1.0)
+            nr = drops.uniform(-1.0, 1.0)
+            low_l = low_l * 0.996 + nl * 0.004
+            low_r = low_r * 0.996 + nr * 0.004
+            swell = 0.66 + 0.34 * math.sin(index * 0.000021 + 1.7)
+            buf[index * 2] += (nl - low_l) * rain * 0.11 * swell
+            buf[index * 2 + 1] += (nr - low_r) * rain * 0.11 * swell
+
     fade = max(1, int(rate * 0.018))
     for index in range(fade):
         gain = index / fade
@@ -2090,16 +2342,131 @@ def _synth_chime(notes, step=0.085, tail=0.35):
     return buf, 2
 
 
-AUDIO_ASSET_TAG = "v3"
+def _synth_roll_variant(seed=1, clicks=6, base=170.0, dur=0.5, spread=0.07):
+    """A second/third dice rattle with a different rhythm and stereo spread."""
+    rate = AUDIO_RATE
+    count = int(dur * rate)
+    buf = [0.0] * (count * 2)
+    rng = random.Random(seed)
+    for click_index in range(clicks):
+        offset = click_index * spread + rng.uniform(-0.006, 0.006)
+        first = max(0, int(offset * rate))
+        last = min(count, int((offset + 0.11) * rate))
+        freq = base + click_index * 41.0 + rng.uniform(-8.0, 8.0)
+        phase = 0.0
+        previous = 0.0
+        pan = -0.52 + (click_index / max(1, clicks - 1)) * 1.04
+        gl = math.sqrt(max(0.0, (1.0 - pan) * 0.5))
+        gr = math.sqrt(max(0.0, (1.0 + pan) * 0.5))
+        for index in range(first, last):
+            t = index / rate - offset
+            noise = rng.uniform(-1.0, 1.0)
+            high = noise - previous
+            previous = noise
+            env = math.exp(-t * (26.0 + click_index * 3.4)) * min(1.0, t / 0.002)
+            phase += 2.0 * math.pi * freq / rate
+            ping = math.sin(phase) * 0.46
+            value = env * (high * 0.66 + ping) * (0.25 if click_index == 0 else 0.16)
+            buf[index * 2] += value * gl
+            buf[index * 2 + 1] += value * gr
+    return buf, 2
+
+
+def _synth_land():
+    """A soft wooden thud and click when the dice come to rest."""
+    rate = AUDIO_RATE
+    count = int(0.42 * rate)
+    buf = [0.0] * (count * 2)
+    rng = random.Random(24680)
+    for index in range(count):
+        t = index / rate
+        env = math.exp(-t * 18.0) * min(1.0, t / 0.002)
+        phase = 2.0 * math.pi * (64.0 + 70.0 * math.exp(-t * 30.0)) * t
+        thud = math.sin(phase) * 0.82 + 0.18 * math.sin(phase * 2.0)
+        click = rng.uniform(-1.0, 1.0) * math.exp(-t * 95.0) * 0.30
+        value = env * (thud + click) * 0.30
+        buf[index * 2] += value * 0.92
+        buf[index * 2 + 1] += value * 0.78
+    return buf, 2
+
+
+def _synth_crit():
+    """A bright rising flourish for critical hits."""
+    buf, channels = _synth_chime(
+        (659.25, 830.61, 987.77, 1318.51, 1661.22),
+        step=0.055, tail=0.34)
+    rate = AUDIO_RATE
+    count = len(buf) // 2
+    for index in range(count):
+        t = index / rate
+        env = math.exp(-t * 3.2) * min(1.0, t / 0.01)
+        sweep = math.sin(2.0 * math.pi * (220.0 + 900.0 * t) * t)
+        value = sweep * env * 0.10
+        buf[index * 2] += value
+        buf[index * 2 + 1] += value * 0.82
+    return buf, channels
+
+
+def _synth_jackpot():
+    """A coin-cascade jackpot sting."""
+    buf, channels = _synth_chime(
+        (1046.50, 1318.51, 1567.98, 2093.00, 2637.02, 3135.96, 2093.00),
+        step=0.045, tail=0.42)
+    rate = AUDIO_RATE
+    count = len(buf) // 2
+    rng = random.Random(777)
+    for index in range(count):
+        t = index / rate
+        env = math.exp(-t * 5.0)
+        sparkle = rng.uniform(-1.0, 1.0) * env * 0.045
+        buf[index * 2] += sparkle
+        buf[index * 2 + 1] += sparkle * 0.7
+    return buf, channels
+
+
+def _synth_rebirth():
+    """A wide ascending sweep plus a major chord for prestige."""
+    buf, channels = _synth_chime(
+        (261.63, 329.63, 392.00, 523.25, 659.25, 783.99),
+        step=0.06, tail=0.85)
+    rate = AUDIO_RATE
+    count = len(buf) // 2
+    phase = 0.0
+    for index in range(count):
+        t = index / rate
+        progress = min(1.0, t / 1.15)
+        freq = 90.0 + 520.0 * (progress ** 1.8)
+        phase += 2.0 * math.pi * freq / rate
+        env = math.sin(math.pi * min(1.0, t / 1.15)) * 0.16
+        value = math.sin(phase) * env
+        buf[index * 2] += value
+        buf[index * 2 + 1] += value
+    return buf, channels
+
+
+def _synth_star():
+    """A glassy sparkle used when the full-screen star explodes."""
+    return _synth_chime((1046.50, 1318.51, 1567.98, 2093.00, 2637.02),
+                        step=0.042, tail=0.55)
+
+
+def _synth_combo():
+    """A tiny ascending tick for combo milestones."""
+    return _synth_chime((880.00, 1318.51), step=0.035, tail=0.08)
+
+
+AUDIO_ASSET_TAG = "v4"
+
+SFX_KEYS = (
+    "roll", "roll2", "roll3", "land", "buy", "tier", "big",
+    "crit", "jackpot", "rebirth", "star", "combo",
+)
 
 AUDIO_FILES = {}
 for _index in range(len(MUSIC_TRACKS)):
     AUDIO_FILES[f"music{_index}"] = f"music_{_index}_{AUDIO_ASSET_TAG}.wav"
 AUDIO_FILES.update({
-    "roll": f"sfx_roll_{AUDIO_ASSET_TAG}.wav",
-    "buy": f"sfx_buy_{AUDIO_ASSET_TAG}.wav",
-    "tier": f"sfx_tier_{AUDIO_ASSET_TAG}.wav",
-    "big": f"sfx_big_{AUDIO_ASSET_TAG}.wav",
+    key: f"sfx_{key}_{AUDIO_ASSET_TAG}.wav" for key in SFX_KEYS
 })
 
 AUDIO_BUILDERS = {
@@ -2108,12 +2475,22 @@ AUDIO_BUILDERS = {
 }
 AUDIO_BUILDERS.update({
     "roll": _synth_roll,
+    "roll2": lambda: _synth_roll_variant(seed=303, clicks=7, base=155.0,
+                                          dur=0.56, spread=0.062),
+    "roll3": lambda: _synth_roll_variant(seed=707, clicks=5, base=205.0,
+                                          dur=0.46, spread=0.085),
+    "land": _synth_land,
     "buy": lambda: _synth_chime((660.00, 990.00), step=0.075, tail=0.18),
     "tier": lambda: _synth_chime((523.25, 659.25, 783.99, 1046.50),
                                  step=0.085, tail=0.35),
     "big": lambda: _synth_chime(
         (523.25, 659.25, 783.99, 1046.50, 1318.51, 1567.98),
         step=0.075, tail=0.55),
+    "crit": _synth_crit,
+    "jackpot": _synth_jackpot,
+    "rebirth": _synth_rebirth,
+    "star": _synth_star,
+    "combo": _synth_combo,
 })
 
 
@@ -2180,7 +2557,7 @@ class AudioEngine:
 
     def _ensure_assets(self):
         os.makedirs(AUDIO_DIR, exist_ok=True)
-        for key in ("roll", "buy", "tier", "big"):
+        for key in SFX_KEYS:
             path = os.path.join(AUDIO_DIR, AUDIO_FILES[key])
             if not os.path.exists(path) or os.path.getsize(path) < 64:
                 samples, channels = AUDIO_BUILDERS[key]()
@@ -2408,7 +2785,7 @@ class AudioEngine:
         self._close_sfx_now()
         if volume <= 0:
             return
-        for key in ("roll", "buy", "tier", "big"):
+        for key in SFX_KEYS:
             if key not in self._samples:
                 continue
             path = self._write_volume_file(key, volume)
@@ -2605,7 +2982,17 @@ class RollForLuck:
         self._star_scale = 1.0
         self._star_intro_result = None
         self._star_boom_fired = False
+        self._star_style = "classic"
         self._fx_sparks = []
+        self._bg_job = None
+        self._bg_stars = []
+        self._bg_key = (0, 0, "")
+        self._combo_count = 0
+        self._last_combo_time = 0.0
+        self._combo_peak = 0
+        self._combo_job = None
+        self._viz_job = None
+        self._viz_phase = 0.0
         self._last_result = None
         self._force_next = None
         self._admin_win = None
@@ -2645,6 +3032,7 @@ class RollForLuck:
         self._public_dirty = self._public_needs_publish()
 
         self.root.after(120, self._draw_idle_scene)
+        self.root.after(320, self._viz_step)
         self.root.after(250, self._init_audio)
         self.root.after(250, self._tick)
         self.root.after(150, self._auto_tick)
@@ -2713,6 +3101,12 @@ class RollForLuck:
             command=self.reset_save,
         )
         self.reset_btn.pack(side="right", padx=(0, 8))
+        self.viz_canvas = tk.Canvas(
+            top, width=78, height=22, bg=BG, highlightthickness=0)
+        self.viz_canvas.pack(side="right", padx=(0, 10), pady=(2, 0))
+
+        accent_line = tk.Frame(self.root, bg="#2b3563", height=1)
+        accent_line.pack(fill="x", padx=16, pady=(6, 0))
 
         tabbar = tk.Frame(self.root, bg=BG)
         tabbar.pack(fill="x", padx=16, pady=(6, 0))
@@ -2803,7 +3197,8 @@ class RollForLuck:
                                    font=("Segoe UI", 12, "bold"))
         self.name_label.place(relx=0.5, rely=0.5, anchor="center")
         self.tier_label = tk.Label(self.result_overlay, text="", font=("Segoe UI", 11, "bold"),
-                                   bg=BG, fg=MUTED)
+                                   bg=BG, fg=MUTED, wraplength=430,
+                                   justify="center")
         self.tier_label.pack(pady=(6, 0))
         self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
         self.result_overlay.place_forget()
@@ -2818,18 +3213,19 @@ class RollForLuck:
             stats.grid_columnconfigure(col, weight=1, uniform="stat")
         self.stat_labels = {}
         stat_specs = (
-            ("rolls", "ROLLS"),
-            ("best", "BEST ROLL"),
-            ("lpsec", "LP / SEC"),
-            ("total_lp", "TOTAL LP"),
-            ("rebirths", "REBIRTHS"),
-            ("luck", "LUCK"),
+            ("rolls", "ROLLS", "🎲", "#5aa9ff"),
+            ("best", "BEST ROLL", "🌟", "#ffd166"),
+            ("lpsec", "LP / SEC", "💠", "#7dffd0"),
+            ("total_lp", "TOTAL LP", "💎", "#c17bff"),
+            ("rebirths", "REBIRTHS", "🔄", "#ff9fd6"),
+            ("luck", "LUCK", "🍀", "#9dffc4"),
         )
-        for col, (key, label) in enumerate(stat_specs):
+        for col, (key, label, icon, accent) in enumerate(stat_specs):
             cell = tk.Frame(stats, bg=PANEL, padx=5, pady=6)
             cell.grid(row=0, column=col, sticky="ew",
                       padx=(0 if col == 0 else 5, 0))
-            tk.Label(cell, text=label, font=("Segoe UI", 7, "bold"),
+            tk.Frame(cell, bg=accent, height=2).pack(fill="x", pady=(0, 4))
+            tk.Label(cell, text=f"{icon} {label}", font=("Segoe UI", 7, "bold"),
                      bg=PANEL, fg=MUTED).pack()
             value = tk.Label(cell, text="—", font=("Segoe UI", 11, "bold"),
                              bg=PANEL, fg=TEXT)
@@ -2845,6 +3241,16 @@ class RollForLuck:
 
         controls = tk.Frame(page, bg=BG)
         controls.pack(fill="x")
+        combo_box = tk.Frame(controls, bg=BG)
+        combo_box.pack(side="left", pady=(0, 6))
+        self.combo_label = tk.Label(
+            combo_box, text="COMBO ×1.00", font=("Segoe UI", 9, "bold"),
+            bg=BG, fg=MUTED)
+        self.combo_label.pack(side="left", padx=(0, 8))
+        self.combo_bar = tk.Canvas(
+            combo_box, width=130, height=7, bg=BG, highlightthickness=0)
+        self.combo_bar.pack(side="left", pady=(2, 0))
+        self._draw_combo_bar(0.0)
         self.fast_btn = tk.Button(
             controls, text="⚡ FAST: OFF", font=("Segoe UI", 9, "bold"), bd=0,
             padx=10, pady=4, bg=PANEL, fg=MUTED, cursor="hand2",
@@ -2858,15 +3264,18 @@ class RollForLuck:
         )
         self.auto_btn.pack(side="right", padx=(0, 8), pady=(0, 6))
 
+        self.roll_glow = tk.Frame(page, bg="#2b3563")
+        self.roll_glow.pack(fill="x", side="bottom", pady=(2, 0))
         self.roll_btn = tk.Button(
-            page, text="🎲  ROLL", font=("Segoe UI", 20, "bold"), bd=0, pady=12,
-            bg="#2b3563", fg=TEXT, cursor="hand2",
+            self.roll_glow, text="🎲  ROLL", font=("Segoe UI", 20, "bold"),
+            bd=0, pady=12, bg="#2b3563", fg=TEXT, cursor="hand2",
             activebackground="#39447c", activeforeground=TEXT,
             command=self.do_roll,
         )
-        self.roll_btn.pack(fill="x", side="bottom")
+        self.roll_btn.pack(fill="x", padx=2, pady=2)
 
     def _on_canvas_resize(self, event):
+        self._draw_background()
         if not self._scene_active and not self._has_result:
             self._draw_idle_scene()
 
@@ -2874,7 +3283,9 @@ class RollForLuck:
     def _build_upgrades_page(self, page):
         header = tk.Frame(page, bg=BG)
         header.pack(fill="x", pady=(4, 8))
-        tk.Label(header, text="Spend Luck Points on permanent upgrades.",
+        tk.Label(header,
+                 text=(f"{len(UPGRADE_ORDER)} permanent upgrades. "
+                       "Costs scale hard — plan a long climb."),
                  font=("Segoe UI", 10), bg=BG, fg=MUTED).pack(side="left")
         self.up_lp = tk.Label(header, text="💎 0 LP", font=("Segoe UI", 12, "bold"),
                               bg=BG, fg=ACCENT)
@@ -2900,24 +3311,28 @@ class RollForLuck:
         self.up_canvas.bind_all("<MouseWheel>", self._on_mousewheel)
 
         self.up_buttons = {}
-        for key in UPGRADE_ORDER:
-            spec = UPGRADES[key]
-            card = tk.Frame(self.up_inner, bg=PANEL, padx=12, pady=10)
-            card.pack(fill="x", pady=(0, 8))
-            left = tk.Frame(card, bg=PANEL)
-            left.pack(side="left", fill="x", expand=True)
-            tk.Label(left, text=spec["name"], font=("Segoe UI", 12, "bold"),
-                     bg=PANEL, fg=TEXT, anchor="w").pack(fill="x")
-            tk.Label(left, text=spec["desc"], font=("Segoe UI", 9),
-                     bg=PANEL, fg=MUTED, anchor="w", justify="left").pack(fill="x")
-            info = tk.Label(left, text="", font=("Segoe UI", 9, "bold"),
-                            bg=PANEL, fg=ACCENT, anchor="w")
-            info.pack(fill="x", pady=(2, 0))
-            btn = tk.Button(card, text="", font=("Segoe UI", 10, "bold"), bd=0,
-                            padx=10, pady=8, cursor="hand2", bg="#33427a", fg=TEXT,
-                            command=lambda k=key: self.buy_upgrade(k))
-            btn.pack(side="right", padx=(10, 0))
-            self.up_buttons[key] = {"btn": btn, "info": info}
+        for group_name, group_keys in UPGRADE_GROUPS:
+            tk.Label(self.up_inner, text=group_name,
+                     font=("Segoe UI", 8, "bold"), bg=BG, fg="#7d8fc4",
+                     anchor="w").pack(fill="x", padx=2, pady=(8, 4))
+            for key in group_keys:
+                spec = UPGRADES[key]
+                card = tk.Frame(self.up_inner, bg=PANEL, padx=12, pady=10)
+                card.pack(fill="x", pady=(0, 8))
+                left = tk.Frame(card, bg=PANEL)
+                left.pack(side="left", fill="x", expand=True)
+                tk.Label(left, text=spec["name"], font=("Segoe UI", 12, "bold"),
+                         bg=PANEL, fg=TEXT, anchor="w").pack(fill="x")
+                tk.Label(left, text=spec["desc"], font=("Segoe UI", 9),
+                         bg=PANEL, fg=MUTED, anchor="w", justify="left").pack(fill="x")
+                info = tk.Label(left, text="", font=("Segoe UI", 9, "bold"),
+                                bg=PANEL, fg=ACCENT, anchor="w")
+                info.pack(fill="x", pady=(2, 0))
+                btn = tk.Button(card, text="", font=("Segoe UI", 10, "bold"), bd=0,
+                                padx=10, pady=8, cursor="hand2", bg="#33427a", fg=TEXT,
+                                command=lambda k=key: self.buy_upgrade(k))
+                btn.pack(side="right", padx=(10, 0))
+                self.up_buttons[key] = {"btn": btn, "info": info}
 
         rcard = tk.Frame(self.up_inner, bg="#2a1f38", padx=12, pady=10)
         rcard.pack(fill="x", pady=(4, 12))
@@ -3256,6 +3671,7 @@ class RollForLuck:
                     player_name = entry.get("name", "Player")
                     tier_index = entry.get("tier", 0)
                     crit = bool(entry.get("crit"))
+                    jackpot = bool(entry.get("jackpot"))
                     display = entry.get("display", "—")
                     if not display.startswith("1 in "):
                         display = "1 in " + display
@@ -3264,6 +3680,7 @@ class RollForLuck:
                     player_name = self.state.get("username", "Player")
                     tier_index = entry.get("tier", 0)
                     crit = bool(entry.get("crit"))
+                    jackpot = bool(entry.get("jackpot"))
                     display = "1 in " + fmt_number(entry.get("val", 0))
                     is_you = False
                 if 0 <= tier_index < len(TIERS):
@@ -3278,7 +3695,8 @@ class RollForLuck:
                 row_bg = "#23345a" if (world and is_you) else PANEL
                 widgets["rank"].configure(text=rank, fg=color, bg=row_bg)
                 widgets["value"].configure(
-                    text=display[:42] + ("  ✦" if crit else ""),
+                    text=(display[:42] + ("  ✦" if crit else "")
+                          + ("  🎰" if jackpot else "")),
                     fg=color, bg=row_bg)
                 widgets["tier"].configure(text=tier_name, fg=color, bg=row_bg)
                 widgets["player"].configure(
@@ -4138,6 +4556,18 @@ class RollForLuck:
                 self._cloud_manager_set_status(self._cloud_status,
                                                MUTED if self._cloud_error
                                                else ACCENT)
+            elif kind == "cloud_publish_blocked":
+                _, path, record, revision, error = message
+                self._cloud_publishing = False
+                synced = _coerce_int(
+                    self.state.get("cloud_synced_epoch", 0))
+                if isinstance(record, dict) and revision > synced:
+                    self._apply_remote_cloud_save(record, revision)
+                    self._cloud_status = "Admin edit applied"
+                    self._cloud_manager_set_status(
+                        self._cloud_status, ACCENT)
+                else:
+                    self._cloud_dirty = True
             elif kind == "cloud_publish":
                 _, ok, revision, path, error = message
                 self._cloud_publishing = False
@@ -4339,11 +4769,33 @@ class RollForLuck:
         path = f"{CLOUD_PLAYER_ROOT}/{owner}"
         threading.Thread(
             target=self._cloud_publish_worker,
-            args=(path, payload, revision), daemon=True).start()
+            args=(path, payload, revision,
+                  _coerce_int(self.state.get("cloud_synced_epoch", 0)),
+                  _coerce_int(self.state.get("last_reset_epoch", 0))),
+            daemon=True).start()
         return True
 
-    def _cloud_publish_worker(self, path, payload, revision):
+    def _cloud_publish_worker(self, path, payload, revision, synced,
+                              reset_epoch):
         try:
+            # Check for a newer owner edit before overwriting the cloud copy.
+            # Admin edits carry a future revision and an explicit flag, so a
+            # normal autosave must never silently erase one.
+            current = None
+            try:
+                current = self._cloud_call("GET", path)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+            if (isinstance(current, dict)
+                    and current.get("edited_by_admin")
+                    and _coerce_int(current.get("updated_epoch", 0)) > synced
+                    and _coerce_int(current.get("reset_epoch", 0))
+                    >= reset_epoch):
+                self._net_queue.put((
+                    "cloud_publish_blocked", path, current,
+                    _coerce_int(current.get("updated_epoch", 0)), ""))
+                return
             response = self._cloud_call("POST", path, payload)
             if not response.get("success"):
                 raise RuntimeError("the cloud store rejected the save")
@@ -4888,6 +5340,18 @@ class RollForLuck:
             "Spinning rarity star + star particles on rolls of 20K and above.")
         self.set_star_btn.configure(command=self.toggle_star)
 
+        self.set_star_style_btn = make_row(
+            "🌟 Star style",
+            f"{len(STAR_STYLES)} silhouettes — classic, sparkle, sunburst, "
+            "flower, gear, crystal, ringed and comet. AUTO varies each roll.")
+        self.set_star_style_btn.configure(command=self.cycle_star_style)
+
+        self.set_bg_style_btn = make_row(
+            "🌌 Background",
+            f"{len(BACKGROUNDS)} scenes — galaxy, nebula, aurora, starfield, "
+            "retro grid and deep void. Purely cosmetic.")
+        self.set_bg_style_btn.configure(command=self.cycle_bg_style)
+
         self.set_fast_btn = make_row(
             "⚡ Fast rolls",
             "Skip the dice cutscene instantly. Unlocked by the Fast Roll upgrade.")
@@ -5203,6 +5667,35 @@ class RollForLuck:
             if rainbow:
                 self._animate_colors()
 
+    def cycle_star_style(self):
+        order = ("auto",) + STAR_STYLES
+        current = str(self.state.get("star_style", "auto"))
+        try:
+            index = order.index(current)
+        except ValueError:
+            index = 0
+        self.state["star_style"] = order[(index + 1) % len(order)]
+        self._dirty = True
+        self._update_settings_buttons()
+        self.save_state()
+        if self._has_result and self._last_result is not None:
+            self._star_style = self._pick_star_style(
+                self._last_result["tier"])
+            if self.state["star_spin"]:
+                self._refresh_star()
+
+    def cycle_bg_style(self):
+        current = str(self.state.get("bg_style", "galaxy"))
+        try:
+            index = BACKGROUNDS.index(current)
+        except ValueError:
+            index = 0
+        self.state["bg_style"] = BACKGROUNDS[(index + 1) % len(BACKGROUNDS)]
+        self._dirty = True
+        self._update_settings_buttons()
+        self._draw_background(force=True)
+        self.save_state()
+
     def toggle_public(self):
         self.state["public_on"] = not bool(self.state.get("public_on", True))
         self._dirty = True
@@ -5220,6 +5713,19 @@ class RollForLuck:
         self.set_star_btn.configure(text="ON" if on else "OFF",
                                     bg="#2e4a38" if on else PANEL2,
                                     fg="#9dffc4" if on else DIM)
+        if hasattr(self, "set_star_style_btn"):
+            style = str(self.state.get("star_style", "auto"))
+            self.set_star_style_btn.configure(
+                text=STAR_STYLE_LABELS.get(style, "AUTO"),
+                bg="#2e3f4a" if style != "auto" else PANEL2,
+                fg="#9de3ff" if style != "auto" else MUTED,
+            )
+        if hasattr(self, "set_bg_style_btn"):
+            bg_style = str(self.state.get("bg_style", "galaxy"))
+            self.set_bg_style_btn.configure(
+                text=BACKGROUND_LABELS.get(bg_style, "GALAXY"),
+                bg="#2e3f4a", fg="#9de3ff",
+            )
         if hasattr(self, "music_scale"):
             music = max(0, min(100, _coerce_int(
                 self.state.get("music_volume", DEFAULT_MUSIC_VOLUME),
@@ -5261,6 +5767,13 @@ class RollForLuck:
     # roll fine, but anything bigger is already past the Decimal exponent cap.
     LUCK_CURVE_CAP = 1e12
 
+    def _apply_rebirth_mastery(self, value):
+        level = self._upgrade_level("rebirthmastery")
+        if level <= 0:
+            return min(self.LUCK_CURVE_CAP, value)
+        return min(self.LUCK_CURVE_CAP,
+                   value * (1.0 + REBIRTH_MASTERY_PER_LEVEL * level))
+
     def _rebirth_luck_bonus(self, rebirths=None):
         """Permanent luck from rebirths, with diminishing returns.
 
@@ -5277,8 +5790,8 @@ class RollForLuck:
                 # precision for every realistic save.
                 if rebirths.adjusted() > 300:
                     rough = (rebirths.adjusted() + 1) * 3.32192809489
-                    return min(self.LUCK_CURVE_CAP,
-                               REBIRTH_LUCK_STEP * rough)
+                    return self._apply_rebirth_mastery(
+                        min(self.LUCK_CURVE_CAP, REBIRTH_LUCK_STEP * rough))
                 count = float(rebirths)
             else:
                 count = float(rebirths)
@@ -5286,15 +5799,15 @@ class RollForLuck:
             return 0.0
         if not math.isfinite(count) or count <= 0:
             return 0.0
-        return min(self.LUCK_CURVE_CAP,
-                   REBIRTH_LUCK_STEP * math.log2(1.0 + count))
+        return self._apply_rebirth_mastery(
+            min(self.LUCK_CURVE_CAP, REBIRTH_LUCK_STEP * math.log2(1.0 + count)))
 
     def _format_curve(self, value):
         if value >= 10_000:
             return fmt_number(value)
         return f"{value:,.2f}"
 
-    def luck_curve(self):
+    def luck_curve(self, auto=False):
         try:
             luck = self.state["upgrades"]["luck"]
             if isinstance(luck, Decimal):
@@ -5308,16 +5821,36 @@ class RollForLuck:
             value = (LUCK_BASE
                      + LUCK_PER_LEVEL * max(0.0, luck)
                      + self._rebirth_luck_bonus())
+            if auto:
+                value += AUTO_LUCK_PER_LEVEL * self._upgrade_level("autoluck")
         except (ArithmeticError, OverflowError, TypeError, ValueError):
             return LUCK_BASE
         if not math.isfinite(value) or value > self.LUCK_CURVE_CAP:
             return self.LUCK_CURVE_CAP
         return max(LUCK_BASE, value)
 
+    def _upgrade_level(self, key):
+        """Read an upgrade level without ever letting a bad save crash a roll."""
+        try:
+            level = float(self.state["upgrades"].get(key, 0))
+        except (OverflowError, TypeError, ValueError):
+            return 0.0
+        if not math.isfinite(level):
+            return 0.0
+        spec = UPGRADES.get(key, {})
+        cap = spec.get("max")
+        if cap is not None:
+            level = min(level, float(cap))
+        return max(0.0, level)
+
     def _auto_interval(self):
         if self.state["upgrades"]["autoroll"] <= 0:
             return None
-        return max(0.5, 4.0 * (0.82 ** self.state["upgrades"]["autospeed"]))
+        speed = self._upgrade_level("autospeed")
+        overclock = self._upgrade_level("overclock")
+        interval = (4.0 * (0.82 ** speed)
+                    * (OVERCLOCK_STEP ** overclock))
+        return max(AUTO_INTERVAL_FLOOR, interval)
 
     def _crit_chance(self):
         try:
@@ -5328,6 +5861,10 @@ class RollForLuck:
             level = 40.0
         return min(CRIT_CHANCE_CAP, max(0.0, CRIT_PER_LEVEL * level))
 
+    def _crit_mult(self):
+        return (CRIT_POWER_BASE
+                + CRIT_POWER_STEP * self._upgrade_level("critpower"))
+
     def _fortune_mult(self):
         try:
             level = float(self.state["upgrades"]["fortune"])
@@ -5337,14 +5874,29 @@ class RollForLuck:
             return 1e18
         return min(1e18, 1.0 + FORTUNE_PER_LEVEL * max(0.0, level))
 
-    def _roll_one(self):
+    def _tier_floor_chance(self):
+        return min(0.50, TIER_FLOOR_CHANCE * self._upgrade_level("tierfloor"))
+
+    def _jackpot_chance(self):
+        return min(0.50, JACKPOT_CHANCE_PER_LEVEL
+                   * self._upgrade_level("jackpot"))
+
+    def _combo_mult(self):
+        level = self._upgrade_level("combo")
+        if level <= 0 or self._combo_count <= 1:
+            return 1.0
+        bonus = COMBO_PER_LEVEL * level * (self._combo_count - 1)
+        return 1.0 + min(COMBO_CAP, bonus)
+
+    def _roll_one(self, auto=False):
         if self._force_next is not None:
             raw = self._force_next
             val = raw if isinstance(raw, Decimal) else max(1, int(raw))
             self._force_next = None
-            return {"val": val, "tier": self.tier_index(val), "crit": False}
+            return {"val": val, "tier": self.tier_index(val), "crit": False,
+                    "jackpot": False, "floored": False, "auto": auto}
         u = random.random()
-        a = self.luck_curve()
+        a = self.luck_curve(auto=auto)
         denominator = max(1e-16, 1.0 - u)
         log10_value = math.log10(1.0 / denominator) * a
         if not math.isfinite(log10_value):
@@ -5357,16 +5909,38 @@ class RollForLuck:
                 val = number_from_log10(log10_value)
         else:
             val = number_from_log10(log10_value)
+
+        floored = False
+        floor_chance = self._tier_floor_chance()
+        if floor_chance > 0 and random.random() < floor_chance:
+            floored = True
+            val = max(val, TIER_FLOOR_VALUE)
+
         crit = False
         crit_chance = self._crit_chance()
         if crit_chance > 0 and random.random() < crit_chance:
             crit = True
             try:
-                val *= 10
+                factor = self._crit_mult()
+                if isinstance(val, Decimal):
+                    val *= Decimal(str(factor))
+                else:
+                    val *= factor
             except (OverflowError, InvalidOperation):
                 pass
+
+        jackpot = False
+        jackpot_chance = self._jackpot_chance()
+        if jackpot_chance > 0 and random.random() < jackpot_chance:
+            jackpot = True
+            try:
+                val *= JACKPOT_MULT
+            except (OverflowError, InvalidOperation):
+                pass
+
         val = max(1, val)
-        return {"val": val, "tier": self.tier_index(val), "crit": crit}
+        return {"val": val, "tier": self.tier_index(val), "crit": crit,
+                "jackpot": jackpot, "floored": floored, "auto": auto}
 
     def tier_index(self, val):
         for i, tier in enumerate(TIERS):
@@ -5386,17 +5960,388 @@ class RollForLuck:
         self.state["total_lp"] += gain
         self.earn_window.append((time.time(), gain))
 
+    def _draw_combo_bar(self, fraction):
+        if not hasattr(self, "combo_bar"):
+            return
+        try:
+            self.combo_bar.delete("all")
+            width = 130
+            self.combo_bar.create_rectangle(
+                0, 0, width, 7, fill=PANEL2, outline="")
+            filled = int(max(0.0, min(1.0, fraction)) * width)
+            if filled > 0:
+                color = ("#ff6b6b" if fraction < 0.30 else
+                         "#ff9f43" if fraction < 0.62 else ACCENT)
+                self.combo_bar.create_rectangle(
+                    0, 0, filled, 7, fill=color, outline="")
+            for tick in (26, 52, 78, 104):
+                self.combo_bar.create_line(tick, 0, tick, 7, fill=BG)
+        except tk.TclError:
+            pass
+
+    def _viz_step(self):
+        try:
+            c = self.viz_canvas
+            c.delete("all")
+            phase = self._viz_phase
+            volume = _coerce_int(self.state.get("music_volume",
+                                              DEFAULT_MUSIC_VOLUME))
+            if volume <= 0:
+                palette = ("#2b3563", "#33427a", "#2b3563")
+            else:
+                palette = ("#5aa9ff", "#c17bff", "#ff8fd8", "#7dffd0")
+            for i in range(9):
+                amp = 3.0 + 14.0 * abs(math.sin(
+                    phase * (1.05 + i * 0.13) + i * 0.85))
+                x = 3 + i * 8
+                c.create_rectangle(x, 20 - amp, x + 5, 20,
+                                   fill=palette[i % len(palette)],
+                                   outline="")
+            self._viz_phase = (phase + 0.20) % math.tau
+            self._viz_job = self.root.after(110, self._viz_step)
+        except tk.TclError:
+            self._viz_job = None
+
+    def _draw_background(self, force=False):
+        """Paint the selected backdrop once per canvas size, behind everything."""
+        c = self.canvas
+        width = max(50, c.winfo_width())
+        height = max(50, c.winfo_height())
+        style = str(self.state.get("bg_style", "galaxy"))
+        if style not in BACKGROUNDS:
+            style = "galaxy"
+        key = (width, height, style)
+        if not force and key == self._bg_key and c.find_withtag("bg"):
+            return
+        c.delete("bg")
+        self._bg_key = key
+        seed = width * 131 + height * 17 + BACKGROUNDS.index(style) * 7919
+        rng = random.Random(seed)
+        if style == "galaxy":
+            self._bg_galaxy(c, rng, width, height)
+        elif style == "nebula":
+            self._bg_nebula(c, rng, width, height)
+        elif style == "aurora":
+            self._bg_aurora(c, rng, width, height)
+        elif style == "grid":
+            self._bg_grid(c, rng, width, height)
+        elif style == "void":
+            self._bg_void(c, rng, width, height)
+        else:
+            self._bg_starfield(c, rng, width, height)
+        # A resize can repaint the background while a result is still on
+        # screen; keep it underneath every scene/result item.
+        c.tag_lower("bg")
+
+    def _bg_scatter(self, c, rng, width, height, count, colors=None,
+                    min_radius=0.6, max_radius=2.2, top=0.0, bottom=None):
+        colors = colors or ("#3b4a7a", "#55689c", "#7d8fc4", "#a8b8ff")
+        bottom = height if bottom is None else bottom
+        for _ in range(count):
+            x = rng.uniform(0, width)
+            y = rng.uniform(top, bottom)
+            radius = rng.uniform(min_radius, max_radius)
+            color = rng.choice(colors)
+            c.create_oval(x - radius, y - radius, x + radius, y + radius,
+                          fill=color, outline="", tags="bg")
+
+    def _bg_starfield(self, c, rng, width, height):
+        c.create_rectangle(0, 0, width, height, fill="#0b1226",
+                           outline="", tags="bg")
+        for i, color in enumerate(("#101a36", "#0e1730", "#131d3b")):
+            y0 = height * (0.24 + 0.20 * i)
+            c.create_rectangle(0, y0, width, y0 + height * 0.16,
+                               fill=color, outline="", stipple="gray12",
+                               tags="bg")
+        self._bg_scatter(c, rng, width, height,
+                         min(150, max(45, width * height // 5200)))
+        for _ in range(7):
+            x = rng.uniform(0, width)
+            y = rng.uniform(0, height)
+            size = rng.uniform(1.8, 4.0)
+            pts = star_points(x, y, size * 2.2, size * 0.6,
+                              rng.uniform(0, math.tau), points=4)
+            c.create_polygon(*[v for pt in pts for v in pt],
+                             fill="#7d8fc4", outline="", stipple="gray50",
+                             tags="bg")
+
+    def _bg_galaxy(self, c, rng, width, height):
+        c.create_rectangle(0, 0, width, height, fill="#050814",
+                           outline="", tags="bg")
+        for i, color in enumerate(("#0c1230", "#0a0f28", "#111634")):
+            y0 = height * (0.16 + 0.22 * i)
+            c.create_rectangle(0, y0, width, y0 + height * 0.20,
+                               fill=color, outline="", stipple="gray12",
+                               tags="bg")
+        cx = width * rng.uniform(0.56, 0.66)
+        cy = height * rng.uniform(0.38, 0.50)
+        reach = min(width, height) * 0.54
+        for factor, color, stipple in (
+                (1.45, "#111a3c", "gray12"),
+                (0.98, "#1d2450", "gray12"),
+                (0.52, "#3b3266", "gray25")):
+            rx = reach * factor
+            ry = rx * 0.60
+            c.create_oval(cx - rx, cy - ry, cx + rx, cy + ry,
+                          fill=color, outline="", stipple=stipple, tags="bg")
+        arm_colors = ("#8fa8ff", "#c58bff", "#7de3ff", "#ff9fd6")
+        for arm in range(3):
+            phase = arm * math.tau / 3 + rng.uniform(-0.18, 0.18)
+            for step in range(82):
+                t = step / 82.0
+                angle = phase + t * 4.7
+                radius = reach * (0.08 + 0.92 * t)
+                x = cx + math.cos(angle) * radius
+                y = cy + math.sin(angle) * radius * 0.56
+                size = 0.7 + 2.6 * (1.0 - t) ** 1.6 + rng.uniform(0.0, 0.9)
+                color = arm_colors[(arm + step // 20) % len(arm_colors)]
+                if t > 0.58:
+                    c.create_oval(x - size, y - size, x + size, y + size,
+                                  fill=color, outline="", stipple="gray50",
+                                  tags="bg")
+                else:
+                    c.create_oval(x - size, y - size, x + size, y + size,
+                                  fill=color, outline="", tags="bg")
+        for radius, color, stipple in (
+                (reach * 0.20, "#ffe9c4", "gray25"),
+                (reach * 0.11, "#fff6df", ""),
+                (reach * 0.055, "#ffffff", "")):
+            c.create_oval(cx - radius, cy - radius * 0.72,
+                          cx + radius, cy + radius * 0.72,
+                          fill=color, outline="",
+                          stipple=stipple, tags="bg")
+        self._bg_scatter(c, rng, width, height, 90,
+                         colors=("#3b4a7a", "#55689c", "#7d8fc4", "#a8b8ff"),
+                         min_radius=0.6, max_radius=1.8)
+        for _ in range(6):
+            x = rng.uniform(0, width)
+            y = rng.uniform(0, height)
+            size = rng.uniform(1.8, 4.2)
+            pts = star_points(x, y, size * 2.2, size * 0.55,
+                              rng.uniform(0, math.tau), points=4)
+            c.create_polygon(*[v for pt in pts for v in pt],
+                             fill="#c8d4ff", outline="", stipple="gray50",
+                             tags="bg")
+
+    def _bg_nebula(self, c, rng, width, height):
+        c.create_rectangle(0, 0, width, height, fill="#070a14",
+                           outline="", tags="bg")
+        clouds = (
+            ("#3a2a6e", "gray12"), ("#1e3f63", "gray12"),
+            ("#5a2a55", "gray12"), ("#243b6b", "gray25"),
+            ("#2a4a58", "gray12"), ("#4a2a5e", "gray25"),
+        )
+        for i in range(17):
+            x = rng.uniform(-0.10, 1.10) * width
+            y = rng.uniform(0.05, 0.95) * height
+            rx = rng.uniform(0.10, 0.30) * width
+            ry = rng.uniform(0.08, 0.26) * height
+            color, stipple = clouds[i % len(clouds)]
+            c.create_oval(x - rx, y - ry, x + rx, y + ry,
+                          fill=color, outline="", stipple=stipple, tags="bg")
+        self._bg_scatter(c, rng, width, height,
+                         min(150, max(55, width * height // 6000)),
+                         colors=("#55689c", "#7d8fc4", "#a8b8ff",
+                                 "#ff9fd6", "#9de3ff"))
+        for _ in range(5):
+            x = rng.uniform(0, width)
+            y = rng.uniform(0, height)
+            size = rng.uniform(2.2, 5.0)
+            pts = star_points(x, y, size * 2.4, size * 0.55,
+                              rng.uniform(0, math.tau), points=4)
+            c.create_polygon(*[v for pt in pts for v in pt],
+                             fill="#e8eeff", outline="", stipple="gray50",
+                             tags="bg")
+
+    def _bg_aurora(self, c, rng, width, height):
+        c.create_rectangle(0, 0, width, height, fill="#060b16",
+                           outline="", tags="bg")
+        self._bg_scatter(c, rng, width, height, 110,
+                         colors=("#3b4a7a", "#55689c", "#7d8fc4",
+                                 "#a8b8ff"),
+                         min_radius=0.5, max_radius=1.7)
+        bands = (
+            ("#2a8f78", "gray25"), ("#2b6f9e", "gray25"),
+            ("#5a3d8f", "gray25"), ("#2f8f9e", "gray12"),
+        )
+        for i, (color, stipple) in enumerate(bands):
+            top = height * (0.08 + i * 0.075)
+            amp = height * (0.022 + i * 0.006)
+            thickness = height * (0.10 + i * 0.018)
+            top_pts = []
+            bottom_pts = []
+            for step in range(33):
+                x = width * step / 32.0
+                wave = (math.sin(step * 0.55 + i * 1.7) * amp
+                        + math.sin(step * 0.23 + i * 0.8) * amp * 0.55)
+                top_pts.append((x, top + wave))
+                bottom_pts.append((x, top + wave + thickness))
+            points = top_pts + list(reversed(bottom_pts))
+            c.create_polygon(*[v for pt in points for v in pt],
+                             fill=color, outline="", stipple=stipple,
+                             tags="bg")
+        c.create_rectangle(0, height * 0.60, width, height,
+                           fill="#07101f", outline="", stipple="gray12",
+                           tags="bg")
+        for _ in range(4):
+            x = rng.uniform(0, width)
+            y = rng.uniform(0, height * 0.55)
+            size = rng.uniform(2.0, 4.5)
+            pts = star_points(x, y, size * 2.2, size * 0.5,
+                              rng.uniform(0, math.tau), points=4)
+            c.create_polygon(*[v for pt in pts for v in pt],
+                             fill="#d8fff4", outline="", stipple="gray50",
+                             tags="bg")
+
+    def _bg_grid(self, c, rng, width, height):
+        c.create_rectangle(0, 0, width, height, fill="#090517",
+                           outline="", tags="bg")
+        horizon = height * 0.58
+        c.create_rectangle(0, 0, width, horizon, fill="#1a0d2e",
+                           outline="", stipple="gray12", tags="bg")
+        self._bg_scatter(c, rng, width, height, 70,
+                         colors=("#55689c", "#7d8fc4", "#a8b8ff"),
+                         min_radius=0.5, max_radius=1.6,
+                         top=0, bottom=horizon * 0.90)
+        cx = width * 0.5
+        cy = horizon * 0.64
+        radius = min(width, height) * 0.17
+        c.create_oval(cx - radius * 1.45, cy - radius * 1.45,
+                      cx + radius * 1.45, cy + radius * 1.45,
+                      fill="#3a1240", outline="", stipple="gray12", tags="bg")
+        c.create_oval(cx - radius, cy - radius, cx + radius, cy + radius,
+                      fill="#ff6f91", outline="", stipple="gray25", tags="bg")
+        for i in range(1, 8):
+            dy = -radius + (2.0 * radius) * i / 8.0
+            half = math.sqrt(max(0.0, radius * radius - dy * dy))
+            c.create_line(cx - half, cy + dy, cx + half, cy + dy,
+                          fill="#090517", width=max(2, int(radius * 0.08)),
+                          tags="bg")
+        c.create_rectangle(0, horizon - 1, width, horizon + 2,
+                           fill="#ff8fb3", outline="", stipple="gray50",
+                           tags="bg")
+        for i in range(-8, 9):
+            x = cx + i * width * 0.12
+            c.create_line(cx, horizon, x, height, fill="#2b2a5e",
+                          tags="bg")
+        for i in range(1, 14):
+            t = (i / 13.0) ** 1.7
+            y = horizon + (height - horizon) * t
+            c.create_line(0, y, width, y, fill="#2b2a5e", tags="bg")
+
+    def _bg_void(self, c, rng, width, height):
+        c.create_rectangle(0, 0, width, height, fill="#03050c",
+                           outline="", tags="bg")
+        c.create_oval(-width * 0.15, height * 0.30,
+                      width * 0.92, height * 1.25,
+                      fill="#0a1024", outline="", stipple="gray12",
+                      tags="bg")
+        self._bg_scatter(c, rng, width, height,
+                         min(130, max(40, width * height // 7000)),
+                         colors=("#2b3563", "#3b4a7a", "#55689c",
+                                 "#7d8fc4", "#a8b8ff"),
+                         min_radius=0.4, max_radius=1.8)
+        px = width * 0.78
+        py = height * 0.72
+        pr = min(width, height) * 0.22
+        c.create_oval(px - pr * 1.55, py - pr * 0.38,
+                      px + pr * 1.55, py + pr * 0.38,
+                      outline="#3b4a7a", width=1, tags="bg")
+        c.create_oval(px - pr * 1.78, py - pr * 0.47,
+                      px + pr * 1.78, py + pr * 0.47,
+                      outline="#2b3563", width=1, tags="bg")
+        c.create_oval(px - pr, py - pr, px + pr, py + pr,
+                      fill="#0b1122", outline="#33427a", width=2, tags="bg")
+        c.create_arc(px - pr, py - pr, px + pr, py + pr,
+                     start=198, extent=92, style="arc",
+                     outline="#7d8fc4", width=3, tags="bg")
+        c.create_arc(px - pr, py - pr, px + pr, py + pr,
+                     start=20, extent=72, style="arc",
+                     outline="#55689c", width=2, tags="bg")
+        x0 = width * 0.14
+        y0 = height * 0.16
+        c.create_line(x0, y0, x0 + width * 0.13, y0 + height * 0.055,
+                      fill="#a8b8ff", width=2, tags="bg")
+
+    def _refresh_combo_ui(self):
+        if not hasattr(self, "combo_label"):
+            return
+        level = self._upgrade_level("combo")
+        mult = self._combo_mult()
+        remaining = 0.0
+        if self._combo_count > 0:
+            remaining = max(0.0, 1.0 - (
+                time.perf_counter() - self._last_combo_time) / COMBO_WINDOW)
+        try:
+            if level <= 0:
+                self.combo_label.configure(text="COMBO —", fg=MUTED)
+            else:
+                self.combo_label.configure(
+                    text=f"COMBO ×{mult:.2f}",
+                    fg=ACCENT if mult > 1.0 else MUTED)
+            self._draw_combo_bar(remaining)
+        except tk.TclError:
+            pass
+
+    def _combo_tick(self):
+        try:
+            now = time.perf_counter()
+            if (self._combo_count > 0
+                    and now - self._last_combo_time > COMBO_WINDOW):
+                self._combo_count = 0
+            self._refresh_combo_ui()
+            if self._combo_count > 0:
+                self._combo_job = self.root.after(90, self._combo_tick)
+            else:
+                self._combo_job = None
+        except tk.TclError:
+            self._combo_job = None
+
+    def _bump_combo(self):
+        level = self._upgrade_level("combo")
+        now = time.perf_counter()
+        if level <= 0:
+            self._combo_count = 0
+            self._last_combo_time = now
+            self._refresh_combo_ui()
+            return
+        if (self._combo_count > 0
+                and now - self._last_combo_time <= COMBO_WINDOW):
+            self._combo_count += 1
+        else:
+            self._combo_count = 1
+        self._last_combo_time = now
+        self._combo_peak = max(self._combo_peak, self._combo_count)
+        if self._combo_count in (5, 10, 25, 50, 100):
+            self._play_sfx("combo")
+        self._refresh_combo_ui()
+        if self._combo_job is None:
+            self._combo_job = self.root.after(90, self._combo_tick)
+
     def _apply_results(self, results):
-        total = 0
+        count = len(results)
+        multi_factor = 1.0 + (MULTI_BONUS_PER_LEVEL
+                              * self._upgrade_level("multibonus")
+                              * max(0, count - 1))
+        combo_factor = self._combo_mult()
+        gold_level = self._upgrade_level("goldcrit")
+        star_level = self._upgrade_level("starfortune")
+        total = 0.0
         previous_best = _coerce_number(self.state.get("best", 0))
         for r in results:
             tier = TIERS[r["tier"]]
-            total += tier["reward"]
+            reward = float(tier["reward"])
+            if r.get("crit"):
+                reward *= 1.0 + GOLD_CRIT_PER_LEVEL * gold_level
+            if r["val"] >= STAR_MIN:
+                reward *= 1.0 + STAR_FORTUNE_PER_LEVEL * star_level
+            total += reward
             cell = self.state["index"][tier["name"]]
             cell["count"] += 1
             cell["best"] = max(cell["best"], r["val"])
             self.state["rolls"] += 1
             self.state["best"] = max(self.state["best"], r["val"])
+        total *= multi_factor * combo_factor
         if self.state["best"] > previous_best:
             self._public_mark_dirty()
         # Newest results first: appendleft in roll order so the feed starts
@@ -5421,13 +6366,14 @@ class RollForLuck:
             return
         self.do_roll()
 
-    def do_roll(self):
+    def do_roll(self, auto=False):
         if self._scene_active:
             return
-        self._play_sfx("roll")
+        self._play_sfx(random.choice(("roll", "roll2", "roll3")))
         self._suppress_auto_until = time.perf_counter() + 1.8
+        self._bump_combo()
         count = 1 if self._force_next is not None else 1 + self.state["upgrades"]["multi"]
-        results = [self._roll_one() for _ in range(count)]
+        results = [self._roll_one(auto=auto) for _ in range(count)]
         self._apply_results(results)
         best = max(results, key=lambda r: (r["val"], r["crit"]))
         fast_ready = self.state["fast"] and self.state["upgrades"]["fastroll"] > 0
@@ -5446,6 +6392,7 @@ class RollForLuck:
                 "val": r["val"],
                 "tier": r["tier"],
                 "crit": bool(r["crit"]),
+                "jackpot": bool(r.get("jackpot")),
                 "when": now,
             })
         board.sort(key=lambda e: (e["val"], e["crit"], e["when"]),
@@ -5462,6 +6409,8 @@ class RollForLuck:
             tier = TIERS[r["tier"]]
             color = self._display_color(tier)
             text = fmt_number(r["val"]) + ("✦" if r["crit"] else "")
+            if r.get("jackpot"):
+                text += "🎰"
             tk.Label(self.feed_frame, text=text, font=("Segoe UI", 9, "bold"),
                      bg=BG, fg=color).grid(
                 row=idx // 10, column=idx % 10, sticky="w", padx=(0, 8), pady=1)
@@ -5500,6 +6449,13 @@ class RollForLuck:
         if tier["kind"] == "gradient":
             return "#8fe6ff"
         return "#ff8fd8"
+
+    def _pick_star_style(self, tier_index):
+        """Pick the silhouette for this result. AUTO keeps every roll fresh."""
+        style = str(self.state.get("star_style", "auto"))
+        if style in STAR_STYLES:
+            return style
+        return random.choice(STAR_STYLES)
 
     def _pick_result_palette(self, tier):
         """Choose a gradient for one result according to the player setting."""
@@ -5558,13 +6514,19 @@ class RollForLuck:
             x += w
 
         self._result_tier = result["tier"]
+        self._star_style = self._pick_star_style(result["tier"])
         self._anim_phase = 0.0
         self._apply_result_colors(0.0)
 
-        label = tier["name"].upper()
+        label_parts = []
+        if result.get("jackpot"):
+            label_parts.append("JACKPOT ×100")
         if result["crit"]:
-            label = "✦ CRIT ×10 ✦   " + label
-        self.tier_label.configure(text=label, fg=tier["name_color"])
+            label_parts.append(f"CRIT ×{self._crit_mult():g}")
+        label_parts.append(tier["name"].upper())
+        label = "   ·   ".join(label_parts)
+        label_color = "#ffd166" if result.get("jackpot") else tier["name_color"]
+        self.tier_label.configure(text=label, fg=label_color)
         self.result_overlay.place(relx=0.5, rely=0.5, anchor="center")
 
         if self._result_rainbow:
@@ -5640,6 +6602,7 @@ class RollForLuck:
 
     def _draw_idle_scene(self):
         self.canvas.delete("scene")
+        self._draw_background()
         width = self.canvas.winfo_width()
         height = self.canvas.winfo_height()
         if width < 50 or height < 50:
@@ -5663,6 +6626,7 @@ class RollForLuck:
         self.result_overlay.place_forget()
         self.canvas.delete("scene")
         self.canvas.delete("boom")
+        self._draw_background()
         self.roll_btn.configure(state="disabled", text="🎲  ROLLING…")
         self._scene_active = True
         if results is None:
@@ -5884,6 +6848,11 @@ class RollForLuck:
         self._has_result = True
         self.canvas.delete("scene")
         self.roll_btn.configure(state="normal", text="🎲  ROLL")
+        self._play_sfx("land")
+        if result.get("jackpot"):
+            self._play_sfx("jackpot")
+        elif result.get("crit"):
+            self._play_sfx("crit")
 
         tier = TIERS[result["tier"]]
         self._last_result = result
@@ -5945,6 +6914,7 @@ class RollForLuck:
         self._star_tier = result["tier"]
         self._star_scale = 1.45
         self._star_angle = 0.0
+        self._star_boom_fired = False
         self._star_intro_result = result
         self.name_label.configure(text="")
         self.result_overlay.place_forget()
@@ -5995,6 +6965,9 @@ class RollForLuck:
                 spin = 0.0
             self._star_scale = max(0.05, scale)
             self._star_angle = (self._star_angle + spin) % math.tau
+            if t >= 1.64 and not self._star_boom_fired:
+                self._star_boom_fired = True
+                self._play_sfx("star")
             self._draw_intro_star(self._star_scale, boom)
             if t >= 2.16:
                 self._star_intro_job = None
@@ -6147,14 +7120,28 @@ class RollForLuck:
         if not palette:
             palette = [color, "#ffffff"]
         cx = cy = 85
+        style = getattr(self, "_star_style", "classic")
+
+        def shape(outer, inner, rotation):
+            return star_shape_points(style, cx, cy, outer, inner, rotation)
+
+        # comet tail behind the whole silhouette
+        if style == "comet":
+            tail = [
+                (cx - 8, cy - 6), (cx - 78 * scale, cy + 46 * scale),
+                (cx - 58 * scale, cy + 52 * scale), (cx - 74 * scale,
+                                                    cy + 68 * scale),
+                (cx - 4, cy + 10),
+            ]
+            c.create_polygon(*[v for pt in tail for v in pt],
+                             fill=palette[0], outline="",
+                             stipple="gray25")
 
         # layered halo
-        outer = star_points(cx, cy, 76 * scale, 36 * scale,
-                            -self._star_angle * 0.22)
+        outer = shape(76 * scale, 36 * scale, -self._star_angle * 0.22)
         c.create_polygon(*[v for pt in outer for v in pt],
                          fill=palette[0], outline="", stipple="gray12")
-        glow = star_points(cx, cy, 64 * scale, 29 * scale,
-                           self._star_angle * 0.4)
+        glow = shape(64 * scale, 29 * scale, self._star_angle * 0.4)
         c.create_polygon(*[v for pt in glow for v in pt],
                          fill=color, outline="", stipple="gray25")
 
@@ -6183,20 +7170,49 @@ class RollForLuck:
                              outline="", stipple="gray50")
 
         # secondary star behind the main one
-        back = star_points(cx, cy, 56 * scale, 23 * scale,
-                           -self._star_angle * 0.7 + 0.4)
+        back = shape(56 * scale, 23 * scale,
+                     -self._star_angle * 0.7 + 0.4)
         c.create_polygon(*[v for pt in back for v in pt],
                          fill=palette[0], outline=palette[-1],
                          width=1, stipple="gray50")
 
         # main star + inner highlight
-        pts = star_points(cx, cy, 48 * scale, 20 * scale, self._star_angle)
+        pts = shape(48 * scale, 20 * scale, self._star_angle)
         c.create_polygon(*[v for pt in pts for v in pt],
                          fill=color, outline="#ffffff", width=1)
-        inner = star_points(cx, cy, 30 * scale, 12 * scale,
-                            -self._star_angle * 1.3)
+        inner = shape(30 * scale, 12 * scale, -self._star_angle * 1.3)
         c.create_polygon(*[v for pt in inner for v in pt],
                          fill=palette[-1], outline="", stipple="gray25")
+
+        # style-specific detail so each silhouette reads differently
+        if style == "ring":
+            for rr, col in ((61, palette[0]), (68, palette[-1])):
+                c.create_oval(cx - rr * scale, cy - rr * scale,
+                              cx + rr * scale, cy + rr * scale,
+                              outline=col, width=2, dash=(3, 5))
+        elif style == "crystal":
+            for i in range(0, 12, 2):
+                ang = self._star_angle + i * math.pi / 6 - math.pi / 2
+                c.create_line(cx, cy,
+                              cx + math.cos(ang) * 47 * scale,
+                              cy + math.sin(ang) * 47 * scale,
+                              fill="#ffffff", width=1, stipple="gray50")
+        elif style == "gear":
+            c.create_oval(cx - 22 * scale, cy - 22 * scale,
+                          cx + 22 * scale, cy + 22 * scale,
+                          outline=palette[0], width=3)
+            c.create_oval(cx - 9 * scale, cy - 9 * scale,
+                          cx + 9 * scale, cy + 9 * scale,
+                          outline="#ffffff", width=1)
+        elif style == "flower":
+            c.create_oval(cx - 11 * scale, cy - 11 * scale,
+                          cx + 11 * scale, cy + 11 * scale,
+                          fill=palette[-1], outline="#ffffff", width=1)
+        elif style == "sparkle":
+            c.create_line(cx - 42 * scale, cy, cx + 42 * scale, cy,
+                          fill="#ffffff", width=2, stipple="gray50")
+            c.create_line(cx, cy - 42 * scale, cx, cy + 42 * scale,
+                          fill="#ffffff", width=2, stipple="gray50")
 
         # core glow
         core = max(2.0, 6.5 * scale)
@@ -6274,10 +7290,14 @@ class RollForLuck:
             color = self._result_accent
             palette = list(self._result_palette) + ["#ffffff"]
         base = min(width, height) * 0.34
+        style = getattr(self, "_star_style", "classic")
+
+        def shape(outer, inner, rotation):
+            return star_shape_points(style, cx, cy, outer, inner, rotation)
 
         # soft outer halo
-        glow = star_points(cx, cy, base * 1.42 * scale, base * 0.62 * scale,
-                           self._star_angle * 0.4)
+        glow = shape(base * 1.42 * scale, base * 0.62 * scale,
+                     self._star_angle * 0.4)
         c.create_polygon(*[v for pt in glow for v in pt],
                          fill=color, outline="", stipple="gray25")
 
@@ -6295,10 +7315,28 @@ class RollForLuck:
                              fill=color, outline="", stipple="gray50")
 
         # main star
-        pts = star_points(cx, cy, base * scale, base * 0.42 * scale,
-                          self._star_angle)
+        pts = shape(base * scale, base * 0.42 * scale, self._star_angle)
         c.create_polygon(*[v for pt in pts for v in pt],
                          fill=color, outline="#ffffff", width=2)
+        if style == "ring":
+            for rr in (base * 1.05 * scale, base * 1.18 * scale):
+                c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
+                              outline="#ffffff", width=2, dash=(4, 6))
+        elif style == "comet":
+            c.create_polygon(
+                cx - base * 0.1 * scale, cy - base * 0.08 * scale,
+                cx - base * 1.55 * scale, cy + base * 0.86 * scale,
+                cx - base * 1.10 * scale, cy + base * 0.96 * scale,
+                cx - base * 0.04 * scale, cy + base * 0.12 * scale,
+                fill=color, outline="", stipple="gray25")
+        elif style == "gear":
+            c.create_oval(cx - base * 0.46 * scale, cy - base * 0.46 * scale,
+                          cx + base * 0.46 * scale, cy + base * 0.46 * scale,
+                          outline="#ffffff", width=3)
+        elif style == "flower":
+            c.create_oval(cx - base * 0.22 * scale, cy - base * 0.22 * scale,
+                          cx + base * 0.22 * scale, cy + base * 0.22 * scale,
+                          fill="#ffffff", outline="")
         core = max(2.0, base * 0.10 * scale)
         c.create_oval(cx - core, cy - core, cx + core, cy + core,
                       fill="#ffffff", outline="")
@@ -6473,8 +7511,9 @@ class RollForLuck:
         for _ in range(count):
             angle = random.uniform(0, math.tau)
             speed = random.uniform(40, 330)
-            kind = random.choices(("star", "dot", "streak"),
-                                  weights=(0.42, 0.33, 0.25))[0]
+            kind = random.choices(
+                ("star", "dot", "streak", "heart", "diamond", "ring"),
+                weights=(0.30, 0.24, 0.18, 0.10, 0.10, 0.08))[0]
             self._particles.append({
                 "x": cx, "y": cy,
                 "vx": math.cos(angle) * speed,
@@ -6519,6 +7558,26 @@ class RollForLuck:
                     self.canvas.create_polygon(
                         *[c for pt in pts for c in pt],
                         fill=p["color"], outline="", tags="particle")
+                elif p["kind"] == "heart":
+                    p["spin"] += dt * 2.2
+                    pts = heart_points(p["x"], p["y"], radius * 1.8,
+                                       p["spin"])
+                    self.canvas.create_polygon(
+                        *[c for pt in pts for c in pt],
+                        fill=p["color"], outline="", tags="particle")
+                elif p["kind"] == "diamond":
+                    p["spin"] += dt * 3.1
+                    pts = star_points(p["x"], p["y"], radius * 1.7,
+                                      radius * 0.45, p["spin"], points=4)
+                    self.canvas.create_polygon(
+                        *[c for pt in pts for c in pt],
+                        fill=p["color"], outline="", tags="particle")
+                elif p["kind"] == "ring":
+                    rr = radius * 1.5
+                    self.canvas.create_oval(
+                        p["x"] - rr, p["y"] - rr, p["x"] + rr, p["y"] + rr,
+                        outline=p["color"], width=max(1, int(radius * 0.5)),
+                        tags="particle")
                 else:
                     self.canvas.create_oval(p["x"] - radius, p["y"] - radius,
                                             p["x"] + radius, p["y"] + radius,
@@ -6577,9 +7636,11 @@ class RollForLuck:
 
     def _refresh_upgrade_cards(self):
         lp = self.state["lp"]
+        autoroll = self.state["upgrades"]["autoroll"] > 0
         for key in UPGRADE_ORDER:
             spec = UPGRADES[key]
             level = self.state["upgrades"][key]
+            level_num = self._upgrade_level(key)
             ui = self.up_buttons[key]
 
             if key == "luck":
@@ -6589,23 +7650,65 @@ class RollForLuck:
                 info = ("Bought · auto rolls every "
                         f"{self._auto_interval():.1f}s") if level else "Buy once to unlock automatic rolls"
             elif key == "autospeed":
-                if self.state["upgrades"]["autoroll"] == 0:
-                    info = "Requires Auto Roller"
-                else:
-                    info = f"Lv {fmt_number(level)} · auto every {self._auto_interval():.1f}s"
+                info = (f"Lv {fmt_number(level)} · auto every "
+                        f"{self._auto_interval():.1f}s") if autoroll else "Requires Auto Roller"
             elif key == "fastroll":
                 info = "Owned ✓ · toggle it in Settings" if level else "Buy once to unlock the FAST toggle"
             elif key == "multi":
-                info = f"Lv {fmt_number(level)} · {fmt_number(1 + level)} result(s) per click"
+                info = (f"Lv {fmt_number(level)} · {fmt_number(1 + level_num)} "
+                        "result(s) per click")
             elif key == "fortune":
                 info = (f"Lv {fmt_number(level)} · "
                         f"+{fmt_number((self._fortune_mult() - 1) * 100)}% LP")
+            elif key == "crit":
+                info = (f"Lv {fmt_number(level)} · "
+                        f"{self._crit_chance() * 100:.1f}% chance · "
+                        f"crits ×{self._crit_mult():g}")
+            elif key == "critpower":
+                info = (f"Lv {fmt_number(level)} · crits now "
+                        f"×{self._crit_mult():g} the roll")
+            elif key == "multibonus":
+                extra = int(MULTI_BONUS_PER_LEVEL * level_num
+                            * max(0, self.state["upgrades"]["multi"]))
+                info = (f"Lv {fmt_number(level)} · +{extra}% LP at the "
+                        "current Multi Roll size")
+            elif key == "autoluck":
+                info = (f"Lv {fmt_number(level)} · auto luck curve "
+                        f"{self._format_curve(self.luck_curve(auto=True))}"
+                        if autoroll else "Requires Auto Roller")
+            elif key == "tierfloor":
+                info = (f"Lv {fmt_number(level)} · "
+                        f"{self._tier_floor_chance() * 100:.2f}% chance to "
+                        "floor a roll at Mythic (50K+)")
+            elif key == "goldcrit":
+                info = (f"Lv {fmt_number(level)} · "
+                        f"+{GOLD_CRIT_PER_LEVEL * level_num * 100:.0f}% LP "
+                        "from critical hits")
+            elif key == "combo":
+                info = (f"Lv {fmt_number(level)} · current combo "
+                        f"×{self._combo_mult():.2f} "
+                        f"({self._combo_count} chain)")
+            elif key == "overclock":
+                info = (f"Lv {fmt_number(level)} · auto every "
+                        f"{self._auto_interval():.2f}s"
+                        if autoroll else "Requires Auto Roller")
+            elif key == "rebirthmastery":
+                info = (f"Lv {fmt_number(level)} · "
+                        f"+{REBIRTH_MASTERY_PER_LEVEL * level_num * 100:.0f}% "
+                        "rebirth luck")
+            elif key == "jackpot":
+                info = (f"Lv {fmt_number(level)} · "
+                        f"{self._jackpot_chance() * 100:.2f}% chance for a "
+                        "×100 jackpot")
             else:
                 info = (f"Lv {fmt_number(level)} · "
-                        f"{self._crit_chance() * 100:.1f}% crit chance")
+                        f"+{STAR_FORTUNE_PER_LEVEL * level_num * 100:.0f}% LP "
+                        "on rolls of 20K+")
             ui["info"].configure(text=info)
 
-            if key == "autospeed" and self.state["upgrades"]["autoroll"] == 0:
+            locked = (key in ("autospeed", "autoluck", "overclock")
+                      and not autoroll)
+            if locked:
                 ui["btn"].configure(text="🔒 Auto Roller first", state="disabled",
                                     bg=PANEL2, fg=DIM, disabledforeground=DIM)
                 continue
@@ -6665,7 +7768,8 @@ class RollForLuck:
     def buy_upgrade(self, key):
         spec = UPGRADES[key]
         level = self.state["upgrades"][key]
-        if key == "autospeed" and self.state["upgrades"]["autoroll"] == 0:
+        if (key in ("autospeed", "autoluck", "overclock")
+                and self.state["upgrades"]["autoroll"] == 0):
             return
         if spec["max"] is not None and level >= spec["max"]:
             return
@@ -6697,9 +7801,7 @@ class RollForLuck:
             if isinstance(total, Decimal):
                 if not total.is_finite() or total < REBIRTH_COST:
                     return 0
-                # REBIRTH_COST is a power of ten, so a scaleb is both exact and
-                # cheap where Decimal // would demand impossible precision.
-                scaled = total.scaleb(-6)
+                scaled = total / Decimal(REBIRTH_COST)
                 if scaled.adjusted() < MAX_EXACT_DIGITS:
                     return int(scaled)
                 return scaled.to_integral_value(rounding=ROUND_FLOOR)
@@ -6766,7 +7868,7 @@ class RollForLuck:
         self._dirty = True
         self.save_state()
         self._refresh_all()
-        self._play_sfx("big")
+        self._play_sfx("rebirth")
         messagebox.showinfo(
             "Rebirth",
             f"Reborn ×{fmt_number(count)}! Luck curve is now "
@@ -6817,6 +7919,12 @@ class RollForLuck:
             0, min(len(MUSIC_TRACKS) - 1,
                    _coerce_int(self.state.get("music_track", 0), 0)))
         kept_star = bool(self.state.get("star_spin", True))
+        kept_star_style = str(self.state.get("star_style", "auto"))
+        if kept_star_style not in ("auto",) + STAR_STYLES:
+            kept_star_style = "auto"
+        kept_bg_style = str(self.state.get("bg_style", "galaxy"))
+        if kept_bg_style not in BACKGROUNDS:
+            kept_bg_style = "galaxy"
         kept_color = str(self.state.get("color_mode", "random"))
         if kept_color not in ("random", "tier", "rainbow"):
             kept_color = "random"
@@ -6825,7 +7933,8 @@ class RollForLuck:
         # Stop every animation before wiping state, otherwise a cutscene or
         # star intro that is mid-flight would reveal the old result afterwards.
         for attr in ("_scene_job", "_star_job", "_star_intro_job", "_color_job",
-                     "_particle_job", "_fly_job", "_shake_job", "_name_job"):
+                     "_particle_job", "_fly_job", "_shake_job", "_name_job",
+                     "_combo_job"):
             job = getattr(self, attr, None)
             if job is not None:
                 try:
@@ -6838,6 +7947,9 @@ class RollForLuck:
         self._star_intro_result = None
         self._particles = []
         self.canvas.delete("particle")
+        self._combo_count = 0
+        self._last_combo_time = 0.0
+        self._combo_peak = 0
         self.state = default_state()
         self.state["username"] = kept_name
         self.state["public_owner"] = kept_owner
@@ -6848,7 +7960,10 @@ class RollForLuck:
         self.state["sfx_volume"] = kept_sfx
         self.state["music_track"] = kept_music_track
         self.state["star_spin"] = kept_star
+        self.state["star_style"] = kept_star_style
+        self.state["bg_style"] = kept_bg_style
         self.state["color_mode"] = kept_color
+        self._refresh_combo_ui()
         self.state["last_reset_epoch"] = int(
             reset_epoch if reset_epoch is not None else time.time())
         self.state["cloud_synced_epoch"] = 0
@@ -7652,9 +8767,10 @@ class RollForLuck:
             pass
 
     def _auto_roll(self):
-        self._play_sfx("roll")
+        self._play_sfx(random.choice(("roll", "roll2", "roll3")))
+        self._bump_combo()
         count = 1 if self._force_next is not None else 1 + self.state["upgrades"]["multi"]
-        results = [self._roll_one() for _ in range(count)]
+        results = [self._roll_one(auto=True) for _ in range(count)]
         self._apply_results(results)
         best = max(results, key=lambda r: (r["val"], r["crit"]))
         fast_ready = self.state["fast"] and self.state["upgrades"]["fastroll"] > 0

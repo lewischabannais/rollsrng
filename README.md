@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.1.1** — a single-file dice clicker game for Windows, built with
+Version **0.2.0** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -26,16 +26,24 @@ player's full JSON save, edit or delete one, and reset every player at once.
 - Multi Roll shows every die side by side and keeps every result in the
   newest-first recent feed.
 - Animated result text, shaking that scales with rarity, star reveals, critical
-  rolls, particles, and an optional Fast mode.
-- 521 generated gradient palettes with three color modes:
+  rolls, particles, and an optional Fast mode. Eight star silhouettes (classic,
+  sparkle, sunburst, flower, gear, crystal, ringed, comet) can be picked by hand
+  or left on AUTO.
+- 821 generated gradient palettes with three color modes:
   - **RANDOM** picks a fresh palette for every roll.
   - **TIER** keeps each rarity's signature colors.
   - **RAINBOW** animates the full spectrum.
-- Upgrades, bulk rebirths, a permanent roll index, and a personal leaderboard.
+- 17 permanent upgrades across Core Luck, Automation, Multi & Combo, and
+  Prestige. Combo chains, tier floors, critical power, golden crits, jackpots,
+  overclocked auto rolls, and rebirth mastery turn a lucky run into a build.
+  Costs scale hard and rebirths cost 5M total LP, so progress is a long climb.
+- Bulk rebirths, a permanent roll index, and a personal leaderboard.
   Rebirth luck has diminishing returns, so a huge bulk rebirth cannot turn
   normal progress into an instant thousand-digit score.
-- Eight original 44.1 kHz stereo tracks with a rotating playlist, plus a
-  separate SFX slider, volume mixing, skip, and pause controls. The soundtrack
+- Twelve original 44.1 kHz stereo tracks, including four lofi pieces with vinyl
+  crackle and rain textures, plus a separate SFX slider, volume mixing, skip,
+  and pause controls. Dice rattles, landings, crits, jackpots, rebirths, star
+  bursts, and combo ticks all have their own generated sounds. The soundtrack
   is generated locally on first launch and cached in `roll_for_luck_audio/`.
 - Shared world leaderboard with five-week seasons and a visible next-reset
   date. Scores published after using admin cheats are disqualified locally,
@@ -49,8 +57,12 @@ player's full JSON save, edit or delete one, and reset every player at once.
   can still read the world board, but all world-leaderboard uploads are paused
   until the update is installed. The game warns before downloading, keeps the
   save untouched, and saves a `roll_for_luck.py.bak` backup.
-- Settings for public sharing, star animation, music/SFX volume, Fast mode, and
-  more.
+- Six selectable full-canvas backdrops — galaxy, nebula, aurora, starfield,
+  retro grid, and deep void — with a galaxy default. Change them any time from
+  Settings without touching your save.
+- Settings for public sharing, star animation, star style, background, music/SFX
+  volume, Fast mode, and more. A combo meter, mini music visualizer, and richer
+  particle shapes keep the screen alive between rolls.
 
 ## Controls
 
