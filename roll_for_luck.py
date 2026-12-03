@@ -49,7 +49,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.2.0"
+GAME_VERSION = "0.2.1"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -1086,6 +1086,27 @@ def _json_default(value):
     if isinstance(value, Decimal):
         return str(value)
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _cloud_safe_value(value):
+    """Copy a save for the cloud, storing giant integers as strings.
+
+    MantleDB parses JSON numbers with ordinary 64-bit limits, so a 500-digit
+    best roll becomes null if it is uploaded as a raw number. Strings survive
+    intact and state_from_mapping already knows how to read them back.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, int):
+        return value if abs(value) <= 2 ** 53 else str(value)
+    if isinstance(value, dict):
+        return {str(key): _cloud_safe_value(item)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_cloud_safe_value(item) for item in value]
+    return value
 
 
 # --- public leaderboard helpers ---------------------------------------------
@@ -4561,7 +4582,14 @@ class RollForLuck:
                 self._cloud_publishing = False
                 synced = _coerce_int(
                     self.state.get("cloud_synced_epoch", 0))
-                if isinstance(record, dict) and revision > synced:
+                # An edit made before a global reset must not be adopted on
+                # top of that reset. Only a record written at or after the
+                # current reset epoch is allowed to win.
+                reset_safe = (_coerce_int(
+                    (record or {}).get("reset_epoch", 0))
+                    >= _coerce_int(self.state.get("last_reset_epoch", 0)))
+                if (isinstance(record, dict) and revision > synced
+                        and reset_safe):
                     self._apply_remote_cloud_save(record, revision)
                     self._cloud_status = "Admin edit applied"
                     self._cloud_manager_set_status(
@@ -4746,7 +4774,7 @@ class RollForLuck:
             return False
         revision = self._cloud_next_revision(
             _coerce_int(self.state.get("cloud_synced_epoch", 0)))
-        state_copy = json.loads(json.dumps(self.state, default=_json_default))
+        state_copy = _cloud_safe_value(self.state)
         payload = {
             "schema": CLOUD_SCHEMA,
             "name": public_safe_name(self.state.get("username", "Player")),
@@ -5168,7 +5196,7 @@ class RollForLuck:
             "reset_epoch": max(
                 _coerce_int(data.get("reset_epoch", 0)),
                 _coerce_int(state.get("last_reset_epoch", 0))),
-            "save": json.loads(json.dumps(state, default=_json_default)),
+            "save": _cloud_safe_value(state),
         }
         return path, payload, revision
 

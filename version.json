@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
-  "notes": "The massive Luck Overhaul: 17 upgrades, 821 palettes, 8 star styles, 6 selectable backgrounds including galaxy, combo chains, lofi soundtrack, new dice SFX, and a richer animated scene."
+  "notes": "Cloud save hotfix: huge roll values and index bests now survive online sync, plus live admin edits can no longer be overwritten by an autosave."
 }
