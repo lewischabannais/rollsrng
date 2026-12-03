@@ -49,7 +49,7 @@ AUDIO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 AUDIO_RATE = 44100
 DEFAULT_MUSIC_VOLUME = 35
 DEFAULT_SFX_VOLUME = 65
-GAME_VERSION = "0.2.6"
+GAME_VERSION = "0.2.7"
 
 # --- updates -----------------------------------------------------------------
 # The game checks this small manifest on GitHub. When a newer version exists,
@@ -129,38 +129,39 @@ def install_update_source(source, target_path):
         raise OSError("the installed game file is too small")
     return target_path
 
-REBIRTH_COST = 5_000_000
+REBIRTH_COST = 15_000_000
 
-# Progression tuning. The luck curve is the log10 multiplier applied to every
-# roll. Upgrade levels add a little each time, while rebirths use a
-# logarithmic bonus so a giant bulk rebirth can never turn one click into a
-# thousand-digit number. Everything still grows forever, just realistically.
+# Hard-mode progression tuning (v0.2.7). The luck curve is the log10
+# multiplier applied to every roll. Upgrade levels add a little each time,
+# while rebirths use a logarithmic bonus so a giant bulk rebirth can never turn
+# one click into a thousand-digit number. Everything still grows forever, just
+# slower and with a much steeper price curve.
 LUCK_BASE = 1.25
-LUCK_PER_LEVEL = 0.06
-REBIRTH_LUCK_STEP = 0.75
-CRIT_PER_LEVEL = 0.015
+LUCK_PER_LEVEL = 0.05
+REBIRTH_LUCK_STEP = 0.60
+CRIT_PER_LEVEL = 0.012
 CRIT_CHANCE_CAP = 0.60
-FORTUNE_PER_LEVEL = 0.10
+FORTUNE_PER_LEVEL = 0.08
 
 # v0.2.0 progression layer. The new upgrades are deliberately expensive: they
 # are long-term goals that turn a lucky run into a build, not instant wins.
-CRIT_POWER_STEP = 5.0          # +5x crit multiplier per level
-CRIT_POWER_BASE = 10.0         # crits start at x10
-AUTO_LUCK_PER_LEVEL = 0.05     # extra luck curve on auto rolls
-MULTI_BONUS_PER_LEVEL = 0.08   # +8% LP per extra die per level
+CRIT_POWER_STEP = 4.0          # +4x crit multiplier per level
+CRIT_POWER_BASE = 8.0          # crits start at x8
+AUTO_LUCK_PER_LEVEL = 0.035    # extra luck curve on auto rolls
+MULTI_BONUS_PER_LEVEL = 0.06   # +6% LP per extra die per level
 MULTI_LP_STEP = 0.10           # +10% LP per Multi Roll level (starts at 1.10x)
-TIER_FLOOR_CHANCE = 0.0025     # 0.25% per level to floor a roll at Mythic
+TIER_FLOOR_CHANCE = 0.0018     # 0.18% per level to floor a roll at Mythic
 TIER_FLOOR_VALUE = 50_001
-GOLD_CRIT_PER_LEVEL = 0.30     # +30% LP from crits per level
-COMBO_PER_LEVEL = 0.01         # +1% LP per combo step per level
-COMBO_CAP = 3.0                # combo can add at most +300% LP
-COMBO_WINDOW = 6.0             # seconds before the combo chain resets
+GOLD_CRIT_PER_LEVEL = 0.22     # +22% LP from crits per level
+COMBO_PER_LEVEL = 0.008        # +0.8% LP per combo step per level
+COMBO_CAP = 2.0                # combo can add at most +200% LP
+COMBO_WINDOW = 5.0             # seconds before the combo chain resets
 OVERCLOCK_STEP = 0.87          # auto interval multiplier per level
-AUTO_INTERVAL_FLOOR = 0.15
+AUTO_INTERVAL_FLOOR = 0.18
 REBIRTH_MASTERY_PER_LEVEL = 0.10
-JACKPOT_CHANCE_PER_LEVEL = 0.002
+JACKPOT_CHANCE_PER_LEVEL = 0.0015
 JACKPOT_MULT = 100
-STAR_FORTUNE_PER_LEVEL = 0.10
+STAR_FORTUNE_PER_LEVEL = 0.08
 
 # World leaderboard seasons. Every player derives the same dates from this
 # fixed anchor, so no server-side clock is needed. 5 weeks = 35 days.
@@ -182,15 +183,15 @@ ACCENT = "#ffd166"
 # kind: solid | gradient | rainbow
 TIERS = [
     {"name": "Lucky",      "lo": 1,             "hi": 50,             "kind": "solid",    "color": "#3ddc84", "name_color": "#3ddc84", "reward": 1,          "fx": 0},
-    {"name": "Blessed",    "lo": 51,            "hi": 500,            "kind": "solid",    "color": "#5aa9ff", "name_color": "#5aa9ff", "reward": 5,          "fx": 0},
-    {"name": "Chosen",     "lo": 501,           "hi": 5_000,          "kind": "solid",    "color": "#c17bff", "name_color": "#c17bff", "reward": 25,         "fx": 1},
-    {"name": "Divine",     "lo": 5_001,         "hi": 50_000,         "kind": "solid",    "color": "#ffd166", "name_color": "#ffd166", "reward": 150,        "fx": 1},
-    {"name": "Mythic",     "lo": 50_001,        "hi": 500_000,        "kind": "solid",    "color": "#ff6b6b", "name_color": "#ff6b6b", "reward": 1_000,      "fx": 2},
-    {"name": "Frostbound", "lo": 500_001,       "hi": 5_000_000,      "kind": "gradient", "c1": "#ffffff", "c2": "#54d7ff", "name_color": "#bfefff", "reward": 10_000,     "fx": 2},
-    {"name": "Rainbow",    "lo": 5_000_001,     "hi": 50_000_000,     "kind": "rainbow",  "name_color": "#ffb3d1", "reward": 100_000,    "fx": 2},
-    {"name": "Prismatic",  "lo": 50_000_001,    "hi": 500_000_000,    "kind": "rainbow",  "name_color": "#ffd1f0", "reward": 500_000,    "fx": 3},
-    {"name": "Ethereal",   "lo": 500_000_001,   "hi": 5_000_000_000,  "kind": "rainbow",  "name_color": "#e0c3ff", "reward": 2_500_000,  "fx": 3},
-    {"name": "Infinity",   "lo": 5_000_000_001, "hi": math.inf,       "kind": "rainbow",  "name_color": "#ffffff", "reward": 10_000_000, "fx": 3},
+    {"name": "Blessed",    "lo": 51,            "hi": 500,            "kind": "solid",    "color": "#5aa9ff", "name_color": "#5aa9ff", "reward": 4,          "fx": 0},
+    {"name": "Chosen",     "lo": 501,           "hi": 5_000,          "kind": "solid",    "color": "#c17bff", "name_color": "#c17bff", "reward": 15,         "fx": 1},
+    {"name": "Divine",     "lo": 5_001,         "hi": 50_000,         "kind": "solid",    "color": "#ffd166", "name_color": "#ffd166", "reward": 75,         "fx": 1},
+    {"name": "Mythic",     "lo": 50_001,        "hi": 500_000,        "kind": "solid",    "color": "#ff6b6b", "name_color": "#ff6b6b", "reward": 400,        "fx": 2},
+    {"name": "Frostbound", "lo": 500_001,       "hi": 5_000_000,      "kind": "gradient", "c1": "#ffffff", "c2": "#54d7ff", "name_color": "#bfefff", "reward": 3_000,      "fx": 2},
+    {"name": "Rainbow",    "lo": 5_000_001,     "hi": 50_000_000,     "kind": "rainbow",  "name_color": "#ffb3d1", "reward": 20_000,     "fx": 2},
+    {"name": "Prismatic",  "lo": 50_000_001,    "hi": 500_000_000,    "kind": "rainbow",  "name_color": "#ffd1f0", "reward": 100_000,    "fx": 3},
+    {"name": "Ethereal",   "lo": 500_000_001,   "hi": 5_000_000_000,  "kind": "rainbow",  "name_color": "#e0c3ff", "reward": 400_000,    "fx": 3},
+    {"name": "Infinity",   "lo": 5_000_000_001, "hi": math.inf,       "kind": "rainbow",  "name_color": "#ffffff", "reward": 1_500_000,  "fx": 3},
 ]
 
 # Random 3-stop gradients for the result number and star. Rainbow tiers keep
@@ -572,23 +573,23 @@ RAINBOW_CHANCE = {"Rainbow": 1.0, "Prismatic": 0.30, "Ethereal": 0.20, "Infinity
 
 # --- upgrades ----------------------------------------------------------------
 UPGRADES = {
-    "luck":          {"name": "🍀 Luck Charm", "desc": "Bigger, luckier rolls (+0.06 luck curve).", "base": 30, "growth": 1.72, "max": None},
-    "autoroll":      {"name": "⚡ Auto Roller", "desc": "Buy once to unlock automatic rolls every 4s.", "base": 750, "growth": 2.0, "max": 1},
-    "autospeed":     {"name": "🏃 Auto Speed", "desc": "Auto Roller is 18% faster per level (min 0.5s).", "base": 140, "growth": 1.70, "max": 12},
-    "fastroll":      {"name": "⚡ Fast Roll", "desc": "Buy once to unlock the FAST toggle — skips the whole dice scene.", "base": 1_500, "growth": 2.0, "max": 1},
-    "multi":         {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level. Each level also adds +10% LP.", "base": 1_500, "growth": 2.35, "max": None},
-    "fortune":       {"name": "💎 Fortune", "desc": "+10% Luck Points earned per level.", "base": 100, "growth": 1.88, "max": None},
-    "crit":          {"name": "🎯 Crit Luck", "desc": "+1.5% chance per level that a roll is a critical hit (max 60%).", "base": 220, "growth": 1.98, "max": 40},
-    "critpower":     {"name": "💥 Crit Power", "desc": "Critical hits multiply rolls by +5× per level (starts at ×10).", "base": 3_000, "growth": 2.15, "max": 20},
-    "multibonus":    {"name": "🎲 Multi Bonus", "desc": "+8% LP per extra die per level. Multi Roll gets much richer.", "base": 1_800, "growth": 2.0, "max": 25},
-    "autoluck":      {"name": "🌙 Auto Luck", "desc": "Auto rolls gain +0.05 luck curve per level. Requires Auto Roller.", "base": 4_000, "growth": 2.05, "max": 20},
-    "tierfloor":     {"name": "🎖 Tier Floor", "desc": "0.25% chance per level to turn any roll into at least a Mythic (50K).", "base": 25_000, "growth": 2.1, "max": 40},
-    "goldcrit":      {"name": "✨ Golden Crit", "desc": "+30% LP from critical hits per level.", "base": 2_500, "growth": 2.05, "max": 20},
-    "combo":         {"name": "🔥 Combo", "desc": "Consecutive rolls build +1% LP per level per combo step (max +300%).", "base": 2_000, "growth": 1.95, "max": 30},
-    "overclock":     {"name": "🚀 Overclock", "desc": "Auto interval ×0.87 per level (down to 0.15s). Requires Auto Roller.", "base": 8_000, "growth": 2.15, "max": 25},
-    "rebirthmastery":{"name": "🌟 Rebirth Mastery", "desc": "+10% permanent rebirth luck per level.", "base": 30_000, "growth": 2.3, "max": 20},
-    "jackpot":       {"name": "🎰 Jackpot", "desc": "0.2% chance per level for a ×100 jackpot roll.", "base": 50_000, "growth": 2.25, "max": 25},
-    "starfortune":   {"name": "🌠 Star Fortune", "desc": "Rolls of 20K+ earn +10% LP per level.", "base": 6_000, "growth": 2.0, "max": 20},
+    "luck":          {"name": "🍀 Luck Charm", "desc": "Bigger, luckier rolls (+0.05 luck curve).", "base": 45, "growth": 1.78, "max": None},
+    "autoroll":      {"name": "⚡ Auto Roller", "desc": "Buy once to unlock automatic rolls every 5s.", "base": 1_200, "growth": 2.0, "max": 1},
+    "autospeed":     {"name": "🏃 Auto Speed", "desc": "Auto Roller is 15% faster per level.", "base": 220, "growth": 1.78, "max": 12},
+    "fastroll":      {"name": "⚡ Fast Roll", "desc": "Buy once to unlock the FAST toggle — skips the whole dice scene.", "base": 2_500, "growth": 2.0, "max": 1},
+    "multi":         {"name": "✖️ Multi Roll", "desc": "+1 result per ROLL click per level. Each level also adds +10% LP.", "base": 2_000, "growth": 2.40, "max": None},
+    "fortune":       {"name": "💎 Fortune", "desc": "+8% Luck Points earned per level.", "base": 180, "growth": 1.94, "max": None},
+    "crit":          {"name": "🎯 Crit Luck", "desc": "+1.2% chance per level that a roll is a critical hit (max 60%).", "base": 400, "growth": 2.04, "max": 40},
+    "critpower":     {"name": "💥 Crit Power", "desc": "Critical hits multiply rolls by +4× per level (starts at ×8).", "base": 5_000, "growth": 2.22, "max": 20},
+    "multibonus":    {"name": "🎲 Multi Bonus", "desc": "+6% LP per extra die per level. Multi Roll gets much richer.", "base": 3_000, "growth": 2.08, "max": 25},
+    "autoluck":      {"name": "🌙 Auto Luck", "desc": "Auto rolls gain +0.035 luck curve per level. Requires Auto Roller.", "base": 7_000, "growth": 2.12, "max": 20},
+    "tierfloor":     {"name": "🎖 Tier Floor", "desc": "0.18% chance per level to turn any roll into at least a Mythic (50K).", "base": 45_000, "growth": 2.18, "max": 40},
+    "goldcrit":      {"name": "✨ Golden Crit", "desc": "+22% LP from critical hits per level.", "base": 4_500, "growth": 2.12, "max": 20},
+    "combo":         {"name": "🔥 Combo", "desc": "Consecutive rolls build +0.8% LP per level per combo step (max +200%).", "base": 3_500, "growth": 2.02, "max": 30},
+    "overclock":     {"name": "🚀 Overclock", "desc": "Auto interval ×0.87 per level (down to 0.18s). Requires Auto Roller.", "base": 14_000, "growth": 2.22, "max": 25},
+    "rebirthmastery":{"name": "🌟 Rebirth Mastery", "desc": "+10% permanent rebirth luck per level.", "base": 55_000, "growth": 2.36, "max": 20},
+    "jackpot":       {"name": "🎰 Jackpot", "desc": "0.15% chance per level for a ×100 jackpot roll.", "base": 90_000, "growth": 2.32, "max": 25},
+    "starfortune":   {"name": "🌠 Star Fortune", "desc": "Rolls of 20K+ earn +8% LP per level.", "base": 10_000, "growth": 2.08, "max": 20},
 }
 UPGRADE_GROUPS = (
     ("CORE LUCK", ("luck", "fortune", "crit", "critpower", "fastroll")),
@@ -3202,8 +3203,9 @@ class RollForLuck:
         top.pack(fill="x", padx=16, pady=(12, 6))
         tk.Label(top, text="🎲 ROLL FOR LUCK", font=("Segoe UI", 16, "bold"),
                  bg=BG, fg=TEXT).pack(side="left")
-        tk.Label(top, text=f"v{GAME_VERSION}", font=("Segoe UI", 8, "bold"),
-                 bg=PANEL, fg=DIM, padx=6, pady=2).pack(
+        tk.Label(top, text=f"v{GAME_VERSION} · HARD MODE",
+                 font=("Segoe UI", 8, "bold"),
+                 bg=PANEL, fg="#ff9fb0", padx=6, pady=2).pack(
             side="left", padx=(8, 0), pady=(4, 0))
         self.user_badge = tk.Label(top, text="👤 Player",
                                    font=("Segoe UI", 9, "bold"),
@@ -5961,7 +5963,7 @@ class RollForLuck:
             return None
         speed = self._upgrade_level("autospeed")
         overclock = self._upgrade_level("overclock")
-        interval = (4.0 * (0.82 ** speed)
+        interval = (5.0 * (0.85 ** speed)
                     * (OVERCLOCK_STEP ** overclock))
         return max(AUTO_INTERVAL_FLOOR, interval)
 

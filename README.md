@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.2.6** — a single-file dice clicker game for Windows, built with
+Version **0.2.7** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -49,10 +49,13 @@ player's full JSON save, edit or delete one, and reset every player at once.
   - **RANDOM** picks a fresh palette for every roll.
   - **TIER** keeps each rarity's signature colors.
   - **RAINBOW** animates the full spectrum.
+- Hard Mode economy: tier rewards are lower, upgrade and rebirth costs are
+  much steeper, luck grows more slowly, and crits and jackpots are rarer.
+  A fresh run is a long climb instead of a quick sprint.
 - 17 permanent upgrades across Core Luck, Automation, Multi & Combo, and
   Prestige. Combo chains, tier floors, critical power, golden crits, jackpots,
   overclocked auto rolls, and rebirth mastery turn a lucky run into a build.
-  Costs scale hard and rebirths cost 5M total LP, so progress is a long climb.
+  Costs scale hard and rebirths cost 15M total LP, so progress is a long climb.
 - Bulk rebirths, a permanent roll index, and a personal leaderboard.
   Rebirth luck has diminishing returns, so a huge bulk rebirth cannot turn
   normal progress into an instant thousand-digit score.
