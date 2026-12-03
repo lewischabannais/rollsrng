@@ -1,5 +1,5 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "script_url": "https://raw.githubusercontent.com/lewischabannais/rollsrng/main/roll_for_luck.py",
-  "notes": "Cloud save hotfix: huge roll values and index bests now survive online sync, plus live admin edits can no longer be overwritten by an autosave."
+  "notes": "Animation overhaul: letter-by-letter result text, a tsunami-and-golden-die critical cutscene, a volcano-meteor x100 jackpot cutscene that ends in a rainbow die, polished stars and dice, plus admin Force Crit and Force Jackpot controls."
 }

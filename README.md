@@ -1,6 +1,6 @@
 # Roll for Luck
 
-Version **0.2.1** — a single-file dice clicker game for Windows, built with
+Version **0.2.2** — a single-file dice clicker game for Windows, built with
 Python's standard library and Tkinter. Roll for absurd numbers, buy upgrades,
 rebirth, fill the index, and climb the worldwide leaderboard.
 
@@ -25,10 +25,15 @@ player's full JSON save, edit or delete one, and reset every player at once.
   scientific notation and never clamp.
 - Multi Roll shows every die side by side and keeps every result in the
   newest-first recent feed.
-- Animated result text, shaking that scales with rarity, star reveals, critical
-  rolls, particles, and an optional Fast mode. Eight star silhouettes (classic,
+- Animated result text that flies in one letter at a time with alternating
+  springy arcs, shaking that scales with rarity, star reveals, critical rolls,
+  particles, and an optional Fast mode. Eight star silhouettes (classic,
   sparkle, sunburst, flower, gear, crystal, ringed, comet) can be picked by hand
   or left on AUTO.
+- Cinematic critical hits: a tsunami crashes over the dice, then a golden die
+  descends through a pillar of light. Cinematic ×100 jackpots: a volcano erupts,
+  a meteor slams the die into the ground, and the cracked shell rises as a
+  rainbow die.
 - 821 generated gradient palettes with three color modes:
   - **RANDOM** picks a fresh palette for every roll.
   - **TIER** keeps each rarity's signature colors.
@@ -82,7 +87,8 @@ Admin tools include LP presets, stat editors, bulk upgrades, tier discovery,
 name and leaderboard tools, world-board controls, save backups, save-folder
 shortcuts, and an owner force reset that keeps the player's name. The owner
 force reset also clears the entire shared world board and every online cloud
-save, not just this save's entry.
+save, not just this save's entry. **Force Crit** and **Force Jackpot** arm one
+cinematic roll each; the effect disarms automatically after that roll.
 
 The **Manage Cloud Saves** window lists every player's save by name, shows the
 full JSON in an editor, and supports saving changes, deleting a save, syncing
